@@ -3745,6 +3745,8 @@ div[data-baseweb="select"] > div {
 </style>
 """, unsafe_allow_html=True)
 
+st.markdown('<style>\n/* Optivolt accessible action controls; scoped to actual action widgets. */\n[data-testid="stApp"] :is([data-testid="stButton"],[data-testid="stDownloadButton"],[data-testid="stFormSubmitButton"]) button:not(:disabled):not([aria-disabled="true"]):is(#ov-contrast-override,button),\n[data-testid="stApp"] :is([data-testid="stButton"],[data-testid="stDownloadButton"],[data-testid="stFormSubmitButton"]) button:not(:disabled):not([aria-disabled="true"]):is(#ov-contrast-override,button) * {\n color:#ffffff!important;-webkit-text-fill-color:#ffffff!important;opacity:1!important;text-shadow:none!important;\n}\n[data-testid="stApp"] :is([data-testid="stButton"],[data-testid="stDownloadButton"],[data-testid="stFormSubmitButton"]) button:not(:disabled):not([aria-disabled="true"]):is(#ov-contrast-override,button) {\n background:#174b85!important;background-image:none!important;border:1px solid #174b85!important;filter:none!important;\n}\n[data-testid="stApp"] :is([data-testid="stButton"],[data-testid="stDownloadButton"],[data-testid="stFormSubmitButton"]) button:is(:disabled,[aria-disabled="true"]):is(#ov-contrast-override,button),\n[data-testid="stApp"] :is([data-testid="stButton"],[data-testid="stDownloadButton"],[data-testid="stFormSubmitButton"]) button:is(:disabled,[aria-disabled="true"]):is(#ov-contrast-override,button) * {\n color:#334155!important;-webkit-text-fill-color:#334155!important;opacity:1!important;text-shadow:none!important;\n}\n[data-testid="stApp"] :is([data-testid="stButton"],[data-testid="stDownloadButton"],[data-testid="stFormSubmitButton"]) button:is(:disabled,[aria-disabled="true"]):is(#ov-contrast-override,button) {\n background:#e2e8f0!important;background-image:none!important;border:1px solid #94a3b8!important;filter:none!important;box-shadow:none!important;\n}\n[data-testid="stApp"] .ov-model-summary:is(#ov-contrast-override,.ov-model-summary),\n[data-testid="stApp"] .ov-model-summary:is(#ov-contrast-override,.ov-model-summary) * {color:#f7faff!important;-webkit-text-fill-color:#f7faff!important;opacity:1!important;}\n[data-testid="stApp"] .ov-model-summary:is(#ov-contrast-override,.ov-model-summary) {background:#17365d!important;}\n[data-testid="stApp"] .ov-model-summary:is(#ov-contrast-override,.ov-model-summary) > div:nth-child(3) {background:#21466f!important;}\n[data-testid="stApp"] .ov-model-summary:is(#ov-contrast-override,.ov-model-summary) > div:nth-child(4) {color:#ffd28a!important;-webkit-text-fill-color:#ffd28a!important;}\n</style>', unsafe_allow_html=True)
+
 # Authentication is enforced by the unified entry point before this module runs.
 if not st.session_state.get("user") or not st.session_state.get("authenticated"):
     st.error("Sign in through the main Optivolt workspace.")
@@ -10149,16 +10151,3 @@ elif nav_selection == "⚙️ Settings / Admin":
 
 st.markdown(f"<div class='commercial-footer'>🛡️ Security Status: Checked | Core Architecture: {model_meta['model_type']} | Horizon: {st.session_state['forecast_horizon']}H</div>", unsafe_allow_html=True)
 
-# Contrast safeguards for Streamlit controls inside navy result cards.
-st.markdown("""<style>
-.ov-result-advice, .ov-result-advice strong {color:#FFFFFF!important;-webkit-text-fill-color:#FFFFFF!important;}
-.ov-depot-navy strong, .ov-depot-navy h3 {color:#FFFFFF!important;-webkit-text-fill-color:#FFFFFF!important;}
-section[data-testid="stMain"] button:disabled {color:#334155!important;-webkit-text-fill-color:#334155!important;background:#E2E8F0!important;opacity:1!important;}
-section[data-testid="stMain"] button:disabled * {color:#334155!important;-webkit-text-fill-color:#334155!important;}
-section[data-testid="stMain"] .stButton button:not(:disabled),
-section[data-testid="stMain"] .stDownloadButton button:not(:disabled) {background:#174B85!important;color:#FFFFFF!important;-webkit-text-fill-color:#FFFFFF!important;border:1px solid #78A5D2!important;opacity:1!important;}
-section[data-testid="stMain"] .stButton button:not(:disabled) *,
-section[data-testid="stMain"] .stDownloadButton button:not(:disabled) * {color:#FFFFFF!important;-webkit-text-fill-color:#FFFFFF!important;}
-section[data-testid="stMain"] .stButton button:disabled,
-section[data-testid="stMain"] .stDownloadButton button:disabled {background:#E2E8F0!important;color:#334155!important;-webkit-text-fill-color:#334155!important;border:1px solid #94A3B8!important;opacity:1!important;}
-</style>""",unsafe_allow_html=True)
