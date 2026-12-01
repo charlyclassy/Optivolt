@@ -1294,7 +1294,19 @@ def render_fast_forecast(name):
         base, risk = (_records[i][1], _records[i][2]) if len(_records)>i else ({}, {})
         matching = (v.get('active','original') == 'original' and data_path(name) == _builtin_file(name)) if i == 0 else long_term_ready and data_path(name) == _builtin_file(name)
         _cards.append(_summary(title, 'Recursive evaluation' if i == 0 else 'Direct evaluation', base, risk, matching))
-    st.markdown('<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));gap:12px">'+''.join(_cards)+'</div>', unsafe_allow_html=True)
+    # Render only these read-only cards in an isolated iframe so global app CSS
+    # cannot override their foreground colours.
+    from streamlit.components.v1 import html as _isolated_model_cards
+    _isolated_model_cards(
+        '<!doctype html><html><head><meta charset="utf-8"><style>'
+        'html,body{margin:0;padding:0;background:transparent;font-family:Arial,sans-serif;}'
+        '*{box-sizing:border-box;} .ov-model-summary{line-height:1.45;overflow-wrap:anywhere;}'
+        '.ov-model-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;}'
+        '@media(max-width:560px){.ov-model-grid{grid-template-columns:1fr;}}'
+        '</style></head><body><div class="ov-model-grid">'
+        + ''.join(_cards) + '</div></body></html>',
+        height=310, scrolling=True,
+    )
     with st.container(border=True):
         st.markdown('**Forecasting guidance**')
         if scenario_selected or hours > 72 and not method.startswith('Dedicated'):
