@@ -1,0 +1,56 @@
+"""Read-only isolated forecast cards; no changes to inference or evaluation."""
+from html import escape
+import math
+
+
+def _metric(label, value, color='#ffffff'):
+    return f'<div><div class="label">{escape(label)}</div><div class="value" style="color:{color}">{escape(str(value))}</div></div>'
+
+
+def _render(title, body, height):
+    from streamlit.components.v1 import html
+    html('''<!doctype html><html><head><meta charset="utf-8"><style>
+    *{box-sizing:border-box}body{margin:0;font:15px/1.45 Arial,sans-serif;color:#fff}
+    article{background:#17365d;border:1px solid #41658c;border-top:4px solid #3478f6;border-radius:14px;padding:16px}
+    h2{font-size:20px;margin:0 0 8px}.label,.sub{color:#d5e6fa;font-size:14px}.value{font-size:25px;font-weight:750;margin-top:4px}
+    .grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;margin:12px 0}
+    hr{border:0;border-top:1px solid #496786;margin:12px 0}.note{color:#ffd28a;margin-top:6px}.bar{height:12px;background:#496786;border-radius:10px;overflow:hidden}
+    @media(max-width:400px){.value{font-size:21px}article{padding:12px}}
+    </style></head><body><article><h2>'''+escape(title)+'</h2>'+body+'</article></body></html>', height=height, scrolling=True)
+
+
+def _number(record, key, fmt):
+    try:
+        x=float(record[key]); return format(x,fmt) if math.isfinite(x) else 'Unavailable'
+    except (KeyError, TypeError, ValueError):
+        return 'Unavailable'
+
+
+def render_reliability(long, base, risk, indirect, hours):
+    # Require matching combined evidence for counts and metrics.
+    record = risk if base and risk else {}
+    mae = _number(record,'test_mae_kw','.2f')
+    points = _number(record,'risk_evaluated_points',',.0f')
+    windows = _number(record,'test_windows',',.0f')
+    status = 'Matching historical evaluation unavailable' if not record else 'Historical evaluation recorded — exploratory forecasting'
+    note = 'Peak-demand detection is limited; use historical risk assessment and independent checks for capacity decisions.'
+    if indirect:
+        note = 'Raw LSTM evaluation only; the selected historical-input or hybrid forecast is not directly validated by these scores. '+note
+    elif not long and hours != 72:
+        note = 'These scores describe the 72-hour evaluation, not the exact selected horizon. '+note
+    body='<div class="sub">Historical evaluation against observed electricity demand</div><div class="grid">'+_metric('Average prediction error (MAE)',mae+' kW' if mae!='Unavailable' else mae)+_metric('Evaluated predictions',points)+_metric('Evaluation horizon','30 days' if long else '72 hours')+_metric('Evaluation windows',windows)+'</div><hr><strong>'+escape(status)+'</strong><div class="note">'+escape(note)+'</div><div class="sub">Full metrics: Model Performance.</div>'
+    _render(('LSTM 2' if long else 'LSTM 1')+' · Forecast Reliability',body,340)
+
+
+def render_outlook(name, peak, capacity, risk, method):
+    if not math.isfinite(peak) or not math.isfinite(capacity) or capacity <= 0:
+        return
+    headroom=capacity-peak; spare=headroom/capacity*100; utilisation=peak/capacity*100
+    color='#ffd28a' if peak>=capacity*.8 else '#86efac'
+    status='Forecast reaches or exceeds planning capacity' if peak>=capacity else 'Forecast approaches planning capacity' if peak>=capacity*.8 else 'Forecast demand within planning capacity'
+    if not risk or not risk.get('available'):
+        note='Historical risk assessment unavailable; no assurance of capacity safety.'
+    else:
+        note=(f"Historical 95th-percentile peak: {risk['peak_kw']:.2f} kW. " + ('Potential historical peak-demand risk indicated. ' if risk['flagged'] else 'No threshold exceedance in supported historical profile slots. ') + f"Coverage: {risk['supported']:,}/{risk['total']:,} forecast intervals. Review before fleet expansion.")
+    body=f'<strong style="color:{color}">{status}</strong><div class="grid">'+_metric('Forecast headroom',f'{headroom:.2f} kW',color)+_metric('Spare forecast capacity',f'{spare:.1f}%',color)+_metric('Forecast peak',f'{peak:.2f} kW')+_metric('Planning capacity',f'{capacity:.2f} kW')+f'</div><div class="bar"><div style="width:{max(0,min(100,utilisation)):.2f}%;height:100%;background:{color}"></div></div><hr><strong>Supplementary historical risk assessment</strong><div class="note">{escape(note)}</div><hr><div class="sub">Forecasting method: {escape(method)} · Automatic selection</div><div class="sub">Forecast headroom is indicative, not guaranteed spare capacity.</div>'
+    _render(name+' – Capacity Outlook',body,365)

@@ -1254,66 +1254,13 @@ def render_fast_forecast(name):
         _records = load_evidence(name)
     except (OSError, ValueError, KeyError, TypeError):
         _records = []
-    def _finite(value):
-        try:
-            n = float(value)
-            return n if _math.isfinite(n) else None
-        except (ValueError, TypeError):
-            return None
-    def _summary(title, description, base, risk, matching):
-        mae = _finite(base.get('test_mae_kw')) if matching else None
-        r2 = _finite(base.get('test_r2')) if matching else None
-        recall = _finite(risk.get('test_breach_recall')) if matching else None
-        threshold = _finite(risk.get('risk_capacity_kw')) if matching else None
-        if mae is None:
-            status = 'Matching evaluation unavailable'
-        elif r2 is not None and r2 < 0:
-            status = 'Improvement required'
-        else:
-            status = 'Historical demand accuracy recorded — validate before use'
-        if recall is None or threshold is None:
-            guidance = 'Capacity detection has not been established.'
-        elif recall == 0:
-            missed = _finite(risk.get('risk_fn'))
-            guidance = (f'Capacity alerts unreliable: {int(missed)} missed breach instances at {threshold:g} kW.' if missed is not None and missed > 0 else f'Zero recorded breach recall at {threshold:g} kW; check event counts.')
-        else:
-            guidance = f'Historical breach recall: {recall:.0%} at {threshold:g} kW.'
-        if threshold is not None and abs(threshold - float(capacity)) > 1e-6:
-            guidance += ' This differs from the selected grid limit.'
-        value = f'{mae:.2f} kW' if mae is not None else 'Unavailable'
-        return ('<div class="ov-model-summary" style="background:#17365d;border:1px solid #41658c;border-top:4px solid #3478f6;border-radius:14px;padding:16px;min-width:0;">'
-                '<div style="color:#fff!important;-webkit-text-fill-color:#fff!important;font-size:19px;font-weight:800">'+_html.escape(title)+'</div>'
-                '<div style="color:#d5e6fa!important;-webkit-text-fill-color:#d5e6fa!important;font-size:14px;margin:4px 0 12px">'+_html.escape(description)+'</div>'
-                '<div style="background:#21466f;border-radius:9px;padding:10px;color:#d5e6fa!important;-webkit-text-fill-color:#d5e6fa!important;font-size:13px">Historical average interval error'
-                '<div style="color:#fff!important;-webkit-text-fill-color:#fff!important;font-size:23px;font-weight:800">'+_html.escape(value)+'</div></div>'
-                '<div style="color:#ffd28a!important;-webkit-text-fill-color:#ffd28a!important;font-weight:700;margin-top:10px">'+_html.escape(status)+'</div>'
-                '<div style="color:#e0ebfa!important;-webkit-text-fill-color:#e0ebfa!important;font-size:14px;margin-top:5px">'+_html.escape(guidance)+'</div></div>')
-    st.markdown('<div class="ov-section"><strong>Forecasting model overview</strong><small>Historical evidence</small></div>', unsafe_allow_html=True)
-    _cards = []
-    for i, title in enumerate(('LSTM 1 · Short-term', 'LSTM 2 · Long-term')):
-        base, risk = (_records[i][1], _records[i][2]) if len(_records)>i else ({}, {})
-        matching = (v.get('active','original') == 'original' and data_path(name) == _builtin_file(name)) if i == 0 else long_term_ready and data_path(name) == _builtin_file(name)
-        _cards.append(_summary(title, 'Recursive evaluation' if i == 0 else 'Direct evaluation', base, risk, matching))
-    # Render only these read-only cards in an isolated iframe so global app CSS
-    # cannot override their foreground colours.
-    from streamlit.components.v1 import html as _isolated_model_cards
-    _isolated_model_cards(
-        '<!doctype html><html><head><meta charset="utf-8"><style>'
-        'html,body{margin:0;padding:0;background:transparent;font-family:Arial,sans-serif;}'
-        '*{box-sizing:border-box;} .ov-model-summary{line-height:1.45;overflow-wrap:anywhere;}'
-        '.ov-model-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;}'
-        '@media(max-width:560px){.ov-model-grid{grid-template-columns:1fr;}}'
-        '</style></head><body><div class="ov-model-grid">'
-        + ''.join(_cards) + '</div></body></html>',
-        height=310, scrolling=True,
-    )
-    with st.container(border=True):
-        st.markdown('**Forecasting guidance**')
-        if scenario_selected or hours > 72 and not method.startswith('Dedicated'):
-            st.caption('The selected historical-pattern or hybrid method is not directly validated by these model scores. Treat results as planning estimates.')
-        else:
-            st.caption('Historical scores do not establish reliability for every forecast duration or current operating condition.')
-        st.caption('See Model Performance for all nine criteria, evaluation windows and detailed diagnostics. Capacity alerts require independent checks.')
+    from forecast_outlook_cards import render_reliability, render_outlook
+    _long = method.startswith('Dedicated')
+    _idx = int(_long)
+    _base, _risk = (_records[_idx][1], _records[_idx][2]) if len(_records) > _idx else ({}, {})
+    _matching = data_path(name) == _builtin_file(name) and (_long or v.get('active', 'original') == 'original')
+    render_reliability(_long, _base if _matching else {}, _risk if _matching else {},
+                       scenario_selected or (hours > 72 and not _long), hours)
     with st.expander('Forecast methods and limitations', expanded=False):
         st.write('LSTM 1 uses recursive predictions up to 72 hours. Extended hybrid forecasts use historical profiles after that. LSTM 2 provides a direct 30-day forecast after the latest observations when available. These are different evaluation scopes, not a matched comparison.')
     with st.container(border=True):
@@ -1464,19 +1411,24 @@ def render_fast_forecast(name):
             def panel(title, message, tone='blue'):
                 st.markdown('**' + title + '**')
                 (st.warning if tone in ('critical', 'warning') else st.info)(message)
-        cards([('Highest expected electricity demand', f'{peak:.2f} kW'), ('Maximum electricity available', f'{capacity:.1f} kW'), ('Maximum predicted capacity exceedance' if excess_kw > 0 else 'Minimum spare grid capacity', f'{excess_kw:.2f} kW' if excess_kw > 0 else f'{capacity-peak:.2f} kW'), ('Total electricity expected to be used', f'{energy_kwh:,.1f} kWh'), ('Predicted breach duration', f'{breach_hours:g} hours'), ('Busiest predicted time', peak_time.strftime('%d %b %H:%M'))])
-
-        st.caption('Exposure is cumulative across 15-minute prediction intervals, not necessarily continuous. Historical evaluation does not guarantee future accuracy.')
+        risk = None
         try:
-            from forecast_ui import assessment
-        except ImportError:
-            assessment = None
-        if assessment is not None:
-            assessment(peak, capacity, int(warnings.sum()) * 15, int(breaches.sum()) * 15, depot=name)
-        else:
-            panel('Forecast Capacity Assessment',
-                  f'Warning threshold: {capacity * 0.8:.2f} kW. Warning exposure: {int(warnings.sum()) * 15} min. Breach exposure: {int(breaches.sum()) * 15} min. Forecasts are estimates, not measurements.',
-                  'critical' if breaches.any() else 'warning' if warnings.any() else 'normal')
+            from historical_risk import historical_risk_profile
+            source = data_path(name)
+            raw = _read_csv(str(source), source.stat().st_mtime_ns, source.stat().st_size)
+            if 'observed' in raw.columns:
+                raw = raw.loc[pd.to_numeric(raw['observed'], errors='coerce').eq(1)]
+            risk = historical_risk_profile(_normalise(raw), pred.index, capacity)
+        except Exception:
+            pass
+        actual_method = ('LSTM 2 · direct 30-day' if _long else
+                         'LSTM 1 + historical profile · hybrid' if hours > 72 else
+                         'LSTM 1 · historical-pattern input' if scenario else 'LSTM 1 · recursive')
+        render_outlook(name, peak, capacity, risk, actual_method)
+        cards([('Total electricity expected to be used', f'{energy_kwh:,.1f} kWh'),
+               ('Predicted breach duration', f'{breach_hours:g} hours'),
+               ('Busiest predicted time', peak_time.strftime('%d %b %H:%M'))])
+        st.caption('Exposure is cumulative across 15-minute intervals. Forecasts are estimates, not measurements.')
 
         fig = go.Figure()
         fig.add_trace(go.Scatter(
