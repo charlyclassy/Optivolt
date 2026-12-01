@@ -1268,25 +1268,26 @@ def render_fast_forecast(name):
         if mae is None:
             status = 'Matching evaluation unavailable'
         elif r2 is not None and r2 < 0:
-            status = 'Limited demand accuracy'
+            status = 'Improvement required'
         else:
-            status = 'Historical demand accuracy recorded'
+            status = 'Historical demand accuracy recorded — validate before use'
         if recall is None or threshold is None:
             guidance = 'Capacity detection has not been established.'
         elif recall == 0:
-            guidance = f'No actual breaches detected in the saved evaluation at {threshold:g} kW.'
+            missed = _finite(risk.get('risk_fn'))
+            guidance = (f'Capacity alerts unreliable: {int(missed)} missed breach instances at {threshold:g} kW.' if missed is not None and missed > 0 else f'Zero recorded breach recall at {threshold:g} kW; check event counts.')
         else:
             guidance = f'Historical breach recall: {recall:.0%} at {threshold:g} kW.'
         if threshold is not None and abs(threshold - float(capacity)) > 1e-6:
             guidance += ' This differs from the selected grid limit.'
         value = f'{mae:.2f} kW' if mae is not None else 'Unavailable'
-        return ('<div style="background:#17365d;border:1px solid #41658c;border-top:4px solid #3478f6;border-radius:14px;padding:16px;min-width:0;">'
-                '<div style="color:#fff!important;font-size:19px;font-weight:800">'+_html.escape(title)+'</div>'
-                '<div style="color:#d5e6fa!important;font-size:14px;margin:4px 0 12px">'+_html.escape(description)+'</div>'
-                '<div style="background:#21466f;border-radius:9px;padding:10px;color:#d5e6fa!important;font-size:13px">Historical average interval error'
-                '<div style="color:#fff!important;font-size:23px;font-weight:800">'+_html.escape(value)+'</div></div>'
-                '<div style="color:#ffd28a!important;font-weight:700;margin-top:10px">'+_html.escape(status)+'</div>'
-                '<div style="color:#e0ebfa!important;font-size:14px;margin-top:5px">'+_html.escape(guidance)+'</div></div>')
+        return ('<div class="ov-model-summary" style="background:#17365d;border:1px solid #41658c;border-top:4px solid #3478f6;border-radius:14px;padding:16px;min-width:0;">'
+                '<div style="color:#fff!important;-webkit-text-fill-color:#fff!important;font-size:19px;font-weight:800">'+_html.escape(title)+'</div>'
+                '<div style="color:#d5e6fa!important;-webkit-text-fill-color:#d5e6fa!important;font-size:14px;margin:4px 0 12px">'+_html.escape(description)+'</div>'
+                '<div style="background:#21466f;border-radius:9px;padding:10px;color:#d5e6fa!important;-webkit-text-fill-color:#d5e6fa!important;font-size:13px">Historical average interval error'
+                '<div style="color:#fff!important;-webkit-text-fill-color:#fff!important;font-size:23px;font-weight:800">'+_html.escape(value)+'</div></div>'
+                '<div style="color:#ffd28a!important;-webkit-text-fill-color:#ffd28a!important;font-weight:700;margin-top:10px">'+_html.escape(status)+'</div>'
+                '<div style="color:#e0ebfa!important;-webkit-text-fill-color:#e0ebfa!important;font-size:14px;margin-top:5px">'+_html.escape(guidance)+'</div></div>')
     st.markdown('<div class="ov-section"><strong>Forecasting model overview</strong><small>Historical evidence</small></div>', unsafe_allow_html=True)
     _cards = []
     for i, title in enumerate(('LSTM 1 · Short-term', 'LSTM 2 · Long-term')):
@@ -1441,7 +1442,16 @@ def render_fast_forecast(name):
         excess_kw = max(0.0, peak - capacity)
         breach_hours = float(breaches.sum()) * 0.25
         warning_hours = float(warnings.sum()) * 0.25
-        from forecast_ui import cards, panel
+        try:
+            from forecast_ui import cards, panel
+        except ImportError:
+            def cards(items):
+                for start in range(0, len(items), 3):
+                    for col, (label, value) in zip(st.columns(3), items[start:start+3]):
+                        col.metric(label, value)
+            def panel(title, message, tone='blue'):
+                st.markdown('**' + title + '**')
+                (st.warning if tone in ('critical', 'warning') else st.info)(message)
         cards([('Highest expected electricity demand', f'{peak:.2f} kW'), ('Maximum electricity available', f'{capacity:.1f} kW'), ('Maximum predicted capacity exceedance' if excess_kw > 0 else 'Minimum spare grid capacity', f'{excess_kw:.2f} kW' if excess_kw > 0 else f'{capacity-peak:.2f} kW'), ('Total electricity expected to be used', f'{energy_kwh:,.1f} kWh'), ('Predicted breach duration', f'{breach_hours:g} hours'), ('Busiest predicted time', peak_time.strftime('%d %b %H:%M'))])
 
         st.caption('Exposure is cumulative across 15-minute prediction intervals, not necessarily continuous. Historical evaluation does not guarantee future accuracy.')
@@ -1503,5 +1513,5 @@ def render_fast_forecast(name):
         else:
             st.caption('Forecasts start after the latest available reading; live telemetry is not automatically received.')
     except Exception as exc:
-        st.error(f'Forecast unavailable: {exc}')
+        st.error(f'Forecast generated, but results could not be displayed: {exc}')
 
