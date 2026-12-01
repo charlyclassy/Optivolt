@@ -3,10 +3,19 @@
 Results are written only after successful inference. No inference happens when reading.
 """
 import json
+import hashlib
 from html import escape
 import os
 from pathlib import Path
 import pandas as pd
+
+
+def forecast_reference(payload):
+    return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()[:16]
+
+
+def last_save_status():
+    return {'storage': 'local disk'}
 
 
 def _path(depot):

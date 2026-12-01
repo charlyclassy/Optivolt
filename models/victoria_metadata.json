@@ -1,0 +1,11 @@
+{
+  "test_mae_kw": 0.6433521977677804,
+  "test_rmse_kw": 1.5587304366422097,
+  "test_r2": 0.9332109922262349,
+  "test_mape_pct": 16.284535922122785,
+  "depot": "Victoria",
+  "model_kind": "short",
+  "training_source": "historical CSV only",
+  "evaluation": "one-step observed holdout",
+  "real_test_start": "2022-05-28 00:00:00"
+}

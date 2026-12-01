@@ -11,6 +11,7 @@ import json
 import os
 import re
 import shutil
+import time
 import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
@@ -1019,8 +1020,8 @@ def _cached_active_model(name, revision):
     return inference_step, scalers
 
 @st.cache_data(show_spinner=False,max_entries=32)
-def _cached_forecast(name,model_rev,data_rev,hours):
-    # Genuine recursive inference, cached against current active model + data versions.
+def _cached_forecast(name,model_rev,data_rev,hours,run_id=0):
+    # Each Generate click supplies a new run_id, bypassing old forecast results.
     import tensorflow as tf
     inference_step,(xm,xs,ym,ys)=_cached_active_model(name,model_rev)
     df=observations(name)
@@ -1040,8 +1041,8 @@ def _cached_forecast(name,model_rev,data_rev,hours):
     return history.tail(96*2),pd.Series(forecast,index=dates)
 
 @st.cache_data(show_spinner=False,max_entries=48)
-def _cached_synthetic_forecast(name, model_rev, data_rev, start_date, growth_pct, hours):
-    """Run a real saved LSTM on a clearly labelled synthetic 24-hour demand seed."""
+def _cached_synthetic_forecast(name, model_rev, data_rev, start_date, growth_pct, hours, run_id=0):
+    """Run saved LSTM on a synthetic seed; run_id forces fresh inference on click."""
     import tensorflow as tf
     from future_simulation import synthetic_seed
 
@@ -1089,14 +1090,14 @@ def _sixty_day_profile(name, target_times, growth_pct=0):
 
 
 @st.cache_data(show_spinner=False, max_entries=24)
-def _cached_extended_forecast(name, model_rev, data_rev, hours, start_date=None, growth_pct=0):
+def _cached_extended_forecast(name, model_rev, data_rev, hours, start_date=None, growth_pct=0, run_id=0):
     """Saved 96-input LSTM for 72h, then 60-day historical profile for planning."""
     short_hours = min(int(hours), 72)
     if start_date is None:
-        hist, short = _cached_forecast(name, model_rev, data_rev, short_hours)
+        hist, short = _cached_forecast(name, model_rev, data_rev, short_hours, run_id=run_id)
     else:
         hist, short = _cached_synthetic_forecast(
-            name, model_rev, data_rev, str(start_date), int(growth_pct), short_hours
+            name, model_rev, data_rev, str(start_date), int(growth_pct), short_hours, run_id=run_id
         )
     remaining = int(hours * 4) - len(short)
     if remaining <= 0:
@@ -1115,17 +1116,6 @@ def render_fast_forecast(name):
     """
     import plotly.graph_objects as go
     from datetime import date, timedelta
-    mode = st.radio('Future forecasting method',
-                    ['Historical demand · saved LSTM', 'Fleet & charging-aware · train / validate / predict'],
-                    horizontal=True, key=f'future_method_{name}')
-    if mode.startswith('Fleet'):
-        try:
-            import growth_aware_workflow
-            growth_aware_workflow.render(name, observations(name))
-        except Exception as exc:
-            st.error(f'Fleet-aware forecasting unavailable: {exc}')
-        return
-
     st.markdown('''<style>
     /* Compact, high-contrast styling for the demand forecasting page. */
     div[data-testid="stAppViewContainer"] {background: linear-gradient(160deg,#F1F6FF 0%,#F8FAFF 55%,#EDF9F7 100%);}
@@ -1169,12 +1159,19 @@ def render_fast_forecast(name):
     div[data-testid="stDataFrame"] [data-testid="stDataFrameResizable"] {color:#102A4A!important;font-weight:800!important;}
     div[data-testid="stDataFrame"] [role="gridcell"],
     div[data-testid="stDataFrame"] [role="gridcell"] * {color:#102A4A!important;font-weight:650!important;}
-    .ov-hero {background:linear-gradient(110deg,#12366B,#126A91 67%,#078D92);color:#fff;
+    /* Compact forecast settings card. */
+    div[data-testid="stVerticalBlockBorderWrapper"] {border-radius:12px;}
+    div[data-testid="stVerticalBlockBorderWrapper"] > div {padding-top:.65rem!important;padding-bottom:.65rem!important;}
+    div[data-testid="stRadio"] [role="radiogroup"] {gap:1rem!important;}
+    .ov-hero {background:#082D5C;color:#fff;
       border-radius:16px;padding:17px 23px;margin:0 0 9px;box-shadow:0 8px 22px rgba(14,53,100,.16);}
-    .ov-hero h1 {font-size:1.85rem!important;color:#fff!important;margin:0 0 4px!important;line-height:1.1!important;}
+    .ov-hero h1 {font-size:1.85rem!important;color:#fff!important;background:transparent!important;margin:0 0 4px!important;line-height:1.1!important;display:flex;align-items:center;gap:12px;}
+    .ov-hero h1 span {color:#fff!important;background:transparent!important;-webkit-text-fill-color:#fff!important;}
+    .ov-hero h1 svg {width:27px;height:34px;flex:none;fill:#fff;display:block;}
+    .ov-hero h1::selection,.ov-hero h1 span::selection {background:transparent;color:#fff;}
     .ov-hero p {color:#eaf7ff!important;margin:0!important;font-size:.94rem;}
     .ov-section {background:linear-gradient(105deg,#163e77,#0c8290);color:#fff;
-      padding:11px 16px;border-radius:12px;margin:9px 0 5px;display:flex;align-items:center;gap:10px;
+      padding:8px 13px;border-radius:10px;margin:6px 0 3px;display:flex;align-items:center;gap:10px;
       box-shadow:0 5px 15px rgba(18,61,109,.13);}
     .ov-section strong {font-size:1.08rem;color:#fff!important;letter-spacing:.005em;}
     .ov-section small {font-size:.83rem;color:#e6f8ff!important;margin-left:auto;}
@@ -1183,97 +1180,309 @@ def render_fast_forecast(name):
     .ov-period {background:#e9f2ff;border-left:4px solid #2465c8;border-radius:10px;
       padding:9px 13px;color:#17365d;margin:4px 0;font-size:.92rem;}
     </style>''', unsafe_allow_html=True)
-    st.markdown('<div class="ov-hero"><h1>⚡ Demand Forecast</h1><p>Saved LSTM · 15-minute predictions · Forecast and fleet-growth planning</p></div>', unsafe_allow_html=True)
+    st.markdown('''<div class="ov-hero"><h1><svg viewBox="0 0 24 32" aria-hidden="true"><path d="M13.9 0 1.8 17.2h8.1L7.6 32 22.2 12.4h-8.4L13.9 0z"/></svg><span>Demand Forecast</span></h1><p>Configure demand predictions and grid capacity</p></div>''', unsafe_allow_html=True)
     v = registry().get(name, {})
     st.markdown(f'<span class="ov-pill">Depot: {name} · Model: {v.get("active", "original")}</span>', unsafe_allow_html=True)
 
-    mode = st.radio(
-        'Forecast purpose',
-        ['Future demand prediction', 'Forecast after latest observations'],
-        key=f'forecast_purpose_{_slug(name)}',
-        help='A future-date scenario uses historical demand as its input pattern, not measurements from the chosen future date.',
+    st.markdown(
+        '<div class="ov-section"><strong>⚙️ Forecast settings</strong>'
+        '<small>Purpose · horizon · capacity · method</small></div>',
+        unsafe_allow_html=True,
     )
-    a, b = st.columns(2)
-    with a:
-        hours = st.selectbox('Forecast horizon', [2, 4, 6, 12, 24, 48, 72, 168, 336, 720],
-                             index=4, format_func=lambda h: f'{h // 24} days' if h >= 168 else f'{h} hours',
-                             key=f'fast_horizon_{_slug(name)}')
-    with b:
-        capacity = st.number_input('Grid capacity (kW)', min_value=.1,
-                                   value=float(v.get('capacity_kw', BUILTIN.get(name, 17.))),
-                                   step=1., key=f'fast_grid_{_slug(name)}')
+    # Widget callbacks run before Streamlit redraws the page. Selecting 30 days
+    # automatically chooses the only purpose supported by the direct LSTM 2.
+    purpose_key = f'forecast_purpose_{_slug(name)}'
+    horizon_key = f'fast_horizon_{_slug(name)}'
+    forecast_run_key = f'run_fast_forecast_{_slug(name)}'
 
-    import long_term_lstm
-    long_term_ready = long_term_lstm.model_available(name)
-    method = st.selectbox(
-        'Forecasting method',
-        ['Existing LSTM + historical profile'] +
-        (['Dedicated 30-day LSTM (trained)'] if long_term_ready else []),
-        help='The dedicated model appears only after its trained model.keras and metadata.json are present.',
-        key=f'long_term_method_{_slug(name)}',
-    )
-    if not long_term_ready:
-        st.caption('Dedicated 30-day LSTM not trained for this depot yet. The existing hybrid method remains available.')
+    def _on_horizon_change():
+        if st.session_state.get(horizon_key) == 720:
+            st.session_state[purpose_key] = 'Forecast after latest observations'
+        st.session_state[forecast_run_key] = False
+
+    def _on_purpose_change():
+        st.session_state[forecast_run_key] = False
+
+    with st.container(border=True):
+        mode = st.radio(
+            'Forecast purpose',
+            ['Future demand prediction', 'Forecast after latest observations'],
+            key=purpose_key,
+            horizontal=True,
+            on_change=_on_purpose_change,
+            help='A future-date forecast uses historical demand as its input pattern, not measurements from the chosen future date.',
+        )
+        a, b = st.columns(2)
+        with a:
+            hours = st.selectbox('Forecast horizon', [2, 4, 6, 12, 24, 48, 72, 168, 336, 720],
+                                 index=4, format_func=lambda h: f'{h // 24} days' if h >= 168 else f'{h} hours',
+                                 key=horizon_key, on_change=_on_horizon_change)
+        with b:
+            capacity = st.number_input('Grid capacity (kW)', min_value=.1,
+                                       value=float(v.get('capacity_kw', BUILTIN.get(name, 17.))),
+                                       step=1., key=f'fast_grid_{_slug(name)}')
+
+        import long_term_lstm
+        long_term_ready = long_term_lstm.model_available(name)
+        # Select the real inference path; do not imply that a future-date
+        # scenario is handled by the direct 30-day model.
+        scenario_selected = mode.startswith('Future demand prediction')
+        if hours == 720 and long_term_ready and not scenario_selected:
+            method = 'Dedicated 30-day LSTM (trained)'
+            model_title = 'LSTM 2 — Long-term forecast'
+        elif hours > 72:
+            method = 'Existing LSTM + historical profile'
+            model_title = 'LSTM 1 — Hybrid forecast'
+        else:
+            method = 'Existing LSTM + historical profile'
+            model_title = 'LSTM 1 — Short-term forecast'
+
+        st.markdown(
+            '<div style="background:#17365D;border-left:4px solid #3478F6;'
+            'border-radius:10px;padding:10px 14px;margin-top:4px;">'
+            '<div style="color:#FFFFFF;-webkit-text-fill-color:#FFFFFF;'
+            'font-weight:750;font-size:15px;">'
+            '&#10003; ' + html.escape(model_title) + '</div>'
+            '</div>', unsafe_allow_html=True,
+        )
+        if hours == 720 and not long_term_ready:
+            st.caption('LSTM 2 unavailable — using LSTM 1.')
+    # Three inference methods use two trained LSTM models. The hybrid is not a third model.
+    st.markdown('### Three forecasting methods')
+    st.caption('Two trained LSTM models, three forecasting methods. The hybrid method extends LSTM 1 with historical demand patterns.')
+    with st.expander('View the three forecasting methods', expanded=False):
+        st.markdown('**Method 1 — LSTM 1 · Short-term:** Up to 72 hours; recursive LSTM predictions.')
+        st.markdown('**Method 2 — LSTM 1 · Hybrid:** Beyond 72 hours; LSTM 1 combined with historical demand profiles.')
+        st.markdown('**Method 3 — LSTM 2 · Long-term:** Direct 30-day forecast after the latest observations, when available.')
+    st.caption('Compact held-out evaluation summary. All nine experiment criteria are available on the Model Performance page where matching evidence exists.')
+    try:
+        import json as _json
+        from pathlib import Path as _Path
+        _meta_file = (_Path(__file__).resolve().parent / 'models' / 'long_term_lstm' /
+                      name.replace(' ', '_').lower() / 'metadata.json')
+        _long_meta = _json.loads(_meta_file.read_text()) if _meta_file.is_file() else {}
+    except (OSError, ValueError, TypeError):
+        _long_meta = {}
+    def _show_metric(value, unit='', digits=3):
+        try:
+            return f'{float(value):,.{digits}f}{unit}' if value is not None else 'Not yet evaluated'
+        except (TypeError, ValueError):
+            return 'Not yet evaluated'
+    _long_metrics = {
+        'MAE (kW)': _show_metric(_long_meta.get('test_mae_kw'), ' kW'),
+        'RMSE (kW)': _show_metric(_long_meta.get('test_rmse_kw'), ' kW'),
+        'R²': _show_metric(_long_meta.get('test_r2')),
+        'MAPE (%)': _show_metric(_long_meta.get('test_mape_pct'), '%'),
+        'Peak demand error (kW)': _show_metric(_long_meta.get('test_peak_error_kw'), ' kW'),
+    }
+    # The 72-hour evaluator writes separate metadata; trained models stay untouched.
+    try:
+        _short_meta_file = (_Path(__file__).resolve().parent / 'models' /
+                            'short_term_lstm_evaluation' /
+                            (name.lower().replace(' ', '_').replace('-', '_') + '.json'))
+        _short_meta = _json.loads(_short_meta_file.read_text(encoding='utf-8')) if _short_meta_file.is_file() else {}
+    except (OSError, ValueError, TypeError):
+        _short_meta = {}
+    # Shared evidence loader used by Model Performance.
+    from lstm_evaluation_cards import load_evidence
+    _records = load_evidence(name)
+    for _meta, (_, _base, _evidence) in zip((_short_meta, _long_meta), _records):
+        _meta.clear(); _meta.update(_base)
+        if _evidence:
+            _meta.update(_evidence)
+            _meta['_risk_evidence_verified'] = True
+            _meta['_risk_no_predicted_alerts'] = (_evidence['risk_tp'] + _evidence['risk_fp'] == 0)
+    _long_metrics = {
+        'MAE (kW)': _show_metric(_long_meta.get('test_mae_kw'), ' kW'),
+        'RMSE (kW)': _show_metric(_long_meta.get('test_rmse_kw'), ' kW'),
+        'R²': _show_metric(_long_meta.get('test_r2')),
+        'MAPE (%)': _show_metric(_long_meta.get('test_mape_pct'), '%'),
+        'Peak demand error (kW)': _show_metric(_long_meta.get('test_peak_error_kw'), ' kW'),
+    }
+    _short_metrics = {
+        'MAE (kW)': _show_metric(_short_meta.get('test_mae_kw'), ' kW'),
+        'RMSE (kW)': _show_metric(_short_meta.get('test_rmse_kw'), ' kW'),
+        'R²': _show_metric(_short_meta.get('test_r2')),
+        'MAPE (%)': _show_metric(_short_meta.get('test_mape_pct'), '%'),
+        'Peak demand error (kW)': _show_metric(_short_meta.get('test_peak_error_kw'), ' kW'),
+    }
+    # Nine criteria for EACH saved LSTM model. An absent measurement is not zero.
+    # These JSON records contain MAE, RMSE, R² and a single peak error.
+    # Single peak error is not daily peak-demand MAE, so do not confuse the two.
+    def _nine_lstm_metrics(m, metadata):
+        def measured(*keys, scale=1, unit=''):
+            for key in keys:
+                try:
+                    n = float(metadata.get(key))
+                    if _np.isfinite(n):
+                        return f'{n*scale:,.3f}{unit}'
+                except (ValueError, TypeError):
+                    continue
+            return 'Not recorded'
+        return [
+            ('MAE', m['MAE (kW)']),
+            ('RMSE', m['RMSE (kW)']),
+            ('R²', m['R²']),
+            ('F1-score', measured('test_f1_score', 'f1_score', scale=100, unit='%')),
+            ('Balanced accuracy', measured('test_balanced_accuracy', 'balanced_accuracy', scale=100, unit='%')),
+            ('Capacity-breach recall', measured('test_breach_recall', 'breach_recall', scale=100, unit='%')),
+            ('False alarm ratio', ('No alerts issued' if metadata.get('_risk_evidence_verified') and metadata.get('_risk_no_predicted_alerts') else measured('test_false_alarm_ratio', 'false_alarm_ratio', scale=100, unit='%'))),
+            ('Peak-demand MAE', measured('test_peak_demand_mae_kw', 'peak_demand_mae_kw', 'test_peak_error_kw', unit=' kW')),
+            ('Training duration', measured('training_seconds', 'training_duration_seconds', 'training_time_seconds', unit=' s')),
+        ]
+
+    import html as _html
+    import numpy as _np
+    def _nine_scorecard(title, subtitle, m, metadata):
+        cells = []
+        for label, value in _nine_lstm_metrics(m, metadata):
+            cells.append(
+                '<div style="background:#21466f;border:1px solid #41658c;border-radius:10px;padding:11px;min-width:0;">'
+                '<div style="font-size:12px;font-weight:650;color:#C6DAFA!important;-webkit-text-fill-color:#C6DAFA!important;">'
+                + _html.escape(label) + '</div>'
+                '<div style="font-size:17px;font-weight:750;color:#fff!important;-webkit-text-fill-color:#fff!important;overflow-wrap:anywhere;margin-top:5px;">'
+                + _html.escape(value) + '</div></div>'
+            )
+        return (
+            '<div style="background:#17365d;border:1px solid #3478f6;border-top:4px solid #3478f6;'
+            'border-radius:15px;padding:16px;color:#fff;">'
+            '<div style="font-size:19px;font-weight:800;color:#fff!important;-webkit-text-fill-color:#fff!important;">'
+            + _html.escape(title) + '</div>'
+            '<div style="font-size:13px;color:#d5e6fa!important;-webkit-text-fill-color:#d5e6fa!important;margin:4px 0 14px;">'
+            + _html.escape(subtitle) + '</div>'
+            '<div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px;">'
+            + ''.join(cells) + '</div></div>'
+        )
+    import streamlit.components.v1 as _eval_components
+    st.markdown('#### Nine-criteria evaluation · LSTM 1 and LSTM 2')
+    st.caption('Nine criteria for each saved model. Capacity-risk scores use matched historical held-out predictions and the depot planning threshold; training duration is not available without the original training log.')
+    _left_card, _right_card = st.columns(2, gap='medium')
+    with _left_card:
+        _eval_components.html('<html><head><meta name="viewport" content="width=device-width,initial-scale=1"><style>html,body{margin:0;padding:0;background:transparent;font-family:Inter,Arial,sans-serif}*{box-sizing:border-box}</style></head><body>'+_nine_scorecard('LSTM 1 · Short-term', 'Recursive forecast · 72 hours', _short_metrics, _short_meta)+'</body></html>', height=655, scrolling=False)
+    with _right_card:
+        _eval_components.html('<html><head><meta name="viewport" content="width=device-width,initial-scale=1"><style>html,body{margin:0;padding:0;background:transparent;font-family:Inter,Arial,sans-serif}*{box-sizing:border-box}</style></head><body>'+_nine_scorecard('LSTM 2 · Long-term', 'Direct forecast · 30 days', _long_metrics, _long_meta)+'</body></html>', height=655, scrolling=False)
+    with st.expander('Additional saved-model diagnostics · MAPE and single-peak error', expanded=False):
+        st.caption('These are separate diagnostics, not substitutes for any of the nine criteria. MAPE can be unstable near zero demand. Single-peak error is not daily peak-demand MAE.')
+        st.dataframe(pd.DataFrame([
+            {'Model': 'LSTM 1 · Short-term', 'MAPE (%)': _short_metrics['MAPE (%)'], 'Single-peak error (kW)': _short_metrics['Peak demand error (kW)']},
+            {'Model': 'LSTM 2 · Long-term', 'MAPE (%)': _long_metrics['MAPE (%)'], 'Single-peak error (kW)': _long_metrics['Peak demand error (kW)']},
+        ]), hide_index=True, use_container_width=True)
+    with st.expander('Understanding forecast accuracy and model confidence', expanded=False):
+        st.markdown(
+            '**Why these results matter**\n\n'
+            'The scores use held-out UKPN demand. Smaller errors, especially at demand peaks, '
+            'provide stronger evidence for grid-capacity planning. They do not guarantee '
+            'accuracy on future dates.\n\n'
+            '**Reading the displayed measures**\n\n'
+            '- **MAE:** Typical error in kW; lower is better.\n'
+            '- **RMSE:** Gives extra weight to large forecasting mistakes; lower is better.\n'
+            '- **R²:** Compares predictions with a constant-average baseline; negative values are a warning; higher is better (best = 1).\n'
+            '- **MAPE:** Percentage error, which can be misleading when demand is near zero; lower is better.\n'
+            '- **Peak demand error:** Shows how far predicted peaks differ from actual peaks; '
+            'particularly important for capacity warnings; lower is better.\n\n'
+            '**Confidence:** These metrics support an evidence-based assessment, but reliability '
+            'also depends on avoiding missed peaks and performing well on unseen real data.'
+        )
+    st.caption('Peak-demand MAE compares actual and predicted maxima per evaluation window (72 hours for LSTM 1; 30 days for LSTM 2). Capacity-risk scores are historical and threshold-specific. No alerts issued means the false-alarm ratio denominator is zero, not a measured 0% rate. Original training durations were not saved. Bexleyheath four-model experiment results are separate.')
+    st.markdown('#### Forecast settings')
     scenario = mode.startswith('Future demand prediction')
     future_date = None
+    growth_pct = 0
     if scenario:
-        date_col, growth_col = st.columns([1, 1.5], gap='medium')
-        with date_col:
-            future_date = st.date_input(
-                'Prediction start date',
-                value=date.today() + timedelta(days=1),
-                min_value=date.today(),
-                key=f'future_prediction_start_{_slug(name)}',
-            )
-        with growth_col:
-            growth_pct = st.slider('Fleet-demand growth (%)', min_value=0, max_value=150,
-                                   value=20, step=5, key=f'future_growth_{_slug(name)}')
-        st.markdown('<div class="optivolt-summary"><strong>Future demand prediction</strong> · '
-                    'Saved LSTM (first 72 hours) · 60-day historical profile for longer forecasts</div>',
-                    unsafe_allow_html=True)
+        future_date = st.date_input('Prediction start date',
+            value=date.today() + timedelta(days=1), min_value=date.today(),
+            key=f'future_prediction_start_{_slug(name)}')
         with st.expander('How the future prediction is generated', expanded=False):
-            st.write('The saved LSTM uses 96 consecutive 15-minute readings (24 hours) as its fixed input. '
-                     'The forecast horizon is selected separately (up to 30 days). The first 72 hours '
-                     'use recursive LSTM predictions; the remaining period uses the previous 60 days '
-                     'of historical weekday and time-of-day demand patterns.')
-            st.write('Future inputs are derived from historical demand on matching weekdays and adjusted '
-                     'for the selected growth assumption. The historical-profile extension is a planning '
-                     'projection, not a separately trained LSTM.')
+            st.write('The saved LSTM uses a historical-pattern input for the day before the selected date, with no assumed demand growth. This input is not measured future demand.')
+            if hours > 72:
+                st.write('The first 72 hours use recursive LSTM predictions; the remaining period uses historical demand profiles. This is a hybrid forecast.')
+            st.write('For fleet growth assumptions, use Fleet Growth & Capacity Planning.')
 
-    if method.startswith('Dedicated') and scenario:
-        st.warning('The dedicated 30-day LSTM currently supports forecasts immediately after the latest complete observed day only. Choose "Forecast after latest observations" to use it.')
-        return
-
+    # Always render the action, including for newly added depots and after a
+    # forecast has already been generated. Check prerequisites without loading TF.
     key = f'run_fast_forecast_{_slug(name)}'
-    if not st.session_state.get(key):
-        st.info('Choose the forecast settings and click Generate forecast. '
-                'The saved LSTM is loaded only when you request a prediction.')
-        if st.button('Generate forecast', type='primary', key=f'generate_{_slug(name)}'):
-            st.session_state[key] = True
-            st.rerun()
+    missing = []
+    source = data_path(name)
+    if source is None or not source.is_file():
+        missing.append('Upload demand observations for this depot.')
+    else:
+        try:
+            usable = _regular(observations(name))
+            if len(usable) < 97:
+                missing.append('At least 97 continuous 15-minute readings are needed.')
+            elif not method.startswith('Dedicated'):
+                try:
+                    _windows(usable)
+                except ValueError:
+                    missing.append('At least 97 consecutive 15-minute readings are needed.')
+        except (ValueError, OSError) as exc:
+            missing.append(f'Check the depot observations: {exc}')
+    if method.startswith('Dedicated'):
+        if not long_term_ready:
+            missing.append('The saved long-term LSTM 2 is unavailable for this depot.')
+    else:
+        model_path, scaler_path = active_paths(name)
+        if not model_path.is_file() or not scaler_path.is_file():
+            missing.append('No saved LSTM 1 model and scaler are available for this depot. Train and activate a compatible model in Depot Setup.')
+
+    if missing:
+        st.info('Forecast unavailable: ' + ' '.join(missing))
+    result_key = f'{key}_result'
+    settings_signature = (
+        name, int(hours), bool(scenario), str(future_date),
+        int(growth_pct) if scenario else None,
+        float(capacity), model_revision(name), dataset_revision(name),
+    )
+    clicked = st.button('Generate forecast', type='primary',
+                        key=f'generate_{_slug(name)}', disabled=bool(missing))
+    if missing:
+        st.session_state.pop(result_key, None)
         return
+    if clicked:
+        # Calculate only on an actual button click, never on a Streamlit rerun.
+        started = time.perf_counter()
+        try:
+            with st.spinner('Generating forecast…'):
+                if method.startswith('Dedicated'):
+                    hist, pred = long_term_lstm.forecast(name, _regular(observations(name)), int(hours))
+                elif scenario:
+                    hist, pred = _cached_extended_forecast(
+                        name, model_revision(name), dataset_revision(name), int(hours),
+                        str(future_date), int(growth_pct), run_id=time.perf_counter_ns())
+                else:
+                    hist, pred = _cached_extended_forecast(
+                        name, model_revision(name), dataset_revision(name), int(hours),
+                        run_id=time.perf_counter_ns())
+                remaining = 1.5 - (time.perf_counter() - started)
+                if remaining > 0:
+                    time.sleep(remaining)
+            st.session_state[result_key] = (settings_signature, hist, pred)
+        except Exception as exc:
+            st.session_state.pop(result_key, None)
+            st.error(f'Forecast unavailable: {exc}')
+            return
 
+    saved = st.session_state.get(result_key)
+    if saved is None or saved[0] != settings_signature:
+        return
+    _, hist, pred = saved
+    if scenario:
+        seed = hist
     try:
-        with st.spinner('Running saved LSTM inference for the selected horizon'):
-            if method.startswith('Dedicated'):
-                hist, pred = long_term_lstm.forecast(name, _regular(observations(name)), int(hours))
-            elif scenario:
-                seed, pred = _cached_extended_forecast(
-                    name, model_revision(name), dataset_revision(name), int(hours),
-                    str(future_date), int(growth_pct))
-                hist = seed
-            else:
-                hist, pred = _cached_extended_forecast(
-                    name, model_revision(name), dataset_revision(name), int(hours))
-
-        if hours > 72 and not method.startswith('Dedicated'):
-            st.info('Forecast method: first 72 hours use the saved 96-input LSTM; the remaining period uses a 60-day historical weekday/time-of-day demand profile. The saved model is not retrained.')
         if scenario:
             st.markdown(f'<div class="ov-period"><strong>Prediction period · {hours} hours</strong> &nbsp; {pred.index[0]:%d %b %Y %H:%M} – {(pred.index[-1] + pd.Timedelta(minutes=15)):%d %b %Y %H:%M} (end exclusive)</div>', unsafe_allow_html=True)
-            st.caption('Simulation input: 96 synthetic 15-minute readings for the day immediately before '
-                       'the selected future date, derived from historical complete days on the matching '
-                       f'weekday (reference: {seed.attrs.get("historical_reference_day", "recorded data")}) '
-                       f'with a {growth_pct:+d}% demand adjustment. The saved LSTM is not retrained.')
+            if method.startswith('Dedicated'):
+                st.caption('**Forecast method: LSTM 2 — Long-term forecast.** '
+                           'A 30-day forecast using the saved long-term model.')
+            elif hours > 72:
+                st.caption(f'**Forecast method: LSTM 1 — Hybrid forecast.** '
+                           f'A {hours // 24}-day future-demand simulation using historical depot '
+                           'patterns without assumed demand growth.')
+            else:
+                st.caption(f'**Forecast method: LSTM 1 — Short-term forecast.** '
+                           f'Future-demand simulation using historical depot patterns and '
+                           'no assumed demand growth.')
+
         else:
             st.caption(f'Latest observed demand: {hist.index[-1]:%d %b %Y %H:%M}. '
                        'Predictions begin at the next 15-minute interval.')
@@ -1283,9 +1492,22 @@ def render_fast_forecast(name):
 
         import forecast_results_store
         try:
-            forecast_results_store.save(name, pred, capacity, 'Saved LSTM · future demand')
+            _saved_payload = forecast_results_store.save(
+                name, pred, capacity,
+                'LSTM 2 · 30-day forecast' if method.startswith('Dedicated')
+                else ('LSTM 1 · hybrid forecast' if hours > 72
+                      else 'LSTM 1 · short-term forecast'),
+            )
+            _saved_again = forecast_results_store.load(name)
+            if _saved_again is None or forecast_results_store.forecast_reference(_saved_again) != forecast_results_store.forecast_reference(_saved_payload):
+                st.error('The forecast was generated but could not be verified in shared storage. Planning, Alerts and Reports may not have it.')
+            else:
+                _ref = forecast_results_store.forecast_reference(_saved_again)
+                st.success(f'Forecast saved and verified for {name}. Shared forecast reference: {_ref}. Planning, System Alerts and Reports can now use this baseline.')
+                if forecast_results_store.last_save_status().get('storage') == 'browser session only':
+                    st.warning('The forecast is available across pages in this browser session, but local disk storage failed. It may be lost if the Streamlit session ends or the app restarts.')
         except Exception as exc:
-            st.warning(f'Forecast is available here, but could not be saved for other pages: {exc}')
+            st.error(f'Forecast generated, but shared save failed: {type(exc).__name__}: {exc}')
 
         peak = float(pred.max())
         breaches = pred >= capacity
@@ -1342,32 +1564,23 @@ def render_fast_forecast(name):
                     'Consider staggering charging during busy periods. '
                     'This is a forecast, not a measurement.')
         else:
-            st.success(f'Your depot is expected to stay within its {capacity:.2f} kW grid limit '
-                       'throughout this forecast. No high-demand warning is predicted. '
-                       'Actual demand may differ.')
+            st.info(f'The model predicts demand below the {capacity:.2f} kW grid limit and its 80% warning threshold. '
+                    'This does not establish that the depot will remain within capacity.')
 
+        st.caption('Forecasts are estimates, not measurements. Recursive LSTM predictions can lose daily peaks; use validated performance metrics and capacity planning before operational decisions.')
         fig = go.Figure()
-        if scenario:
-            fig.add_trace(go.Scatter(
-                x=hist.index, y=hist.values, name='Scenario input (historical-pattern based)',
-                mode='lines', line=dict(color='#2563EB', width=3),
-                hovertemplate='%{x|%d %b %Y %H:%M}<br>Input: %{y:.2f} kW<extra></extra>'))
-        else:
-            fig.add_trace(go.Scatter(
-                x=hist.index, y=hist.values, name='Observed demand',
-                line=dict(color='#1D4ED8', width=3)))
         fig.add_trace(go.Scatter(
             x=pred.index, y=pred.values,
-            name='LSTM + historical-profile forecast' if hours > 72 else ('LSTM future scenario prediction' if scenario else 'LSTM forecast'),
+            name='LSTM 2 forecast' if method.startswith('Dedicated') else ('LSTM + historical-profile forecast' if hours > 72 else 'LSTM forecast'),
             mode='lines', line=dict(color='#087F8C', width=4),
             fill='tozeroy', fillcolor='rgba(8,127,140,0.12)',
             hovertemplate='%{x|%d %b %Y %H:%M}<br>Prediction: %{y:.2f} kW<extra></extra>'))
         fig.add_trace(go.Scatter(
-            x=[hist.index[0], pred.index[-1]], y=[capacity, capacity],
+            x=[pred.index[0], pred.index[-1]], y=[capacity, capacity],
             name='Grid capacity', mode='lines', line=dict(color='#B91C1C', width=2.5, dash='dash'),
             hoverinfo='skip'))
         fig.add_trace(go.Scatter(
-            x=[hist.index[0], pred.index[-1]], y=[capacity * 0.8, capacity * 0.8],
+            x=[pred.index[0], pred.index[-1]], y=[capacity * 0.8, capacity * 0.8],
             name='80% capacity warning', mode='lines', line=dict(color='#92400E', width=2.5, dash='dot'),
             hoverinfo='skip'))
         fig.update_layout(
@@ -1387,231 +1600,20 @@ def render_fast_forecast(name):
             margin=dict(l=55, r=30, b=60, t=105),
         )
         st.plotly_chart(fig, use_container_width=True)
+        result_table = pd.DataFrame({
+            'timestamp': pred.index, 'predicted_demand_kw': pred.values,
+            'prediction_type': ['LSTM_2_direct' if method.startswith('Dedicated') else ('LSTM_1' if i < 72 * 4 else 'historical_profile') for i in range(len(pred))],
+            'grid_capacity_kw': capacity,
+            'grid_headroom_kw': capacity - pred.values,
+            'capacity_exceeded': pred.values >= capacity,
+        })
+        st.download_button('Download forecast CSV', result_table.to_csv(index=False),
+                           file_name=f'{_slug(name)}_forecast.csv', mime='text/csv',
+                           key=f'download_forecast_{_slug(name)}')
         if scenario:
-            with st.expander('Input data provenance and downloads', expanded=False):
-                st.caption('The seed is simulated, constructed from historical demand; these are not future observations.')
-                st.line_chart(seed, y_label='Simulated input demand (kW)')
-                seed_table = pd.DataFrame({
-                    'timestamp': seed.index,
-                    'demand_kw': seed.values,
-                    'data_source': 'synthetic_historical_weekday_median',
-                    'demand_growth_pct': growth_pct,
-                    'historical_reference_day': seed.attrs.get('historical_reference_day', ''),
-                })
-                st.download_button('Download synthetic input CSV', seed_table.to_csv(index=False),
-                                   file_name=f'{_slug(name)}_synthetic_input_{future_date}.csv',
-                                   mime='text/csv', key=f'download_synthetic_{_slug(name)}')
-            result_table = pd.DataFrame({
-                'timestamp': pred.index, 'predicted_demand_kw': pred.values,
-                'prediction_type': ['LSTM_on_synthetic_input' if i < 72 * 4 else '60_day_historical_profile' for i in range(len(pred))],
-                'scenario_growth_pct': growth_pct,
-                'grid_capacity_kw': capacity,
-                'grid_headroom_kw': capacity - pred.values,
-                'capacity_exceeded': pred.values >= capacity,
-            })
-            st.download_button('Download future LSTM predictions CSV', result_table.to_csv(index=False),
-                               file_name=f'{_slug(name)}_lstm_scenario_{future_date}.csv',
-                               mime='text/csv', key=f'download_sim_predictions_{_slug(name)}')
-            st.divider()
-            st.markdown('<div class="ov-section"><strong>📈 Fleet-growth scenario comparison</strong><small>0% · 20% · 50% · 100%</small></div>', unsafe_allow_html=True)
-            st.caption('Compare 0%, 20%, 50% and 100% fleet-growth scenarios using the saved LSTM. Each scenario uses a separate historical-pattern input.')
-            comparison_key = f'compare_growth_{_slug(name)}'
-            if st.button('Compare growth scenarios', key=f'compare_button_{_slug(name)}'):
-                st.session_state[comparison_key] = True
-            if st.session_state.get(comparison_key):
-                with st.spinner('Generating four LSTM growth-scenario forecasts'):
-                    comparison = {}
-                    for growth in (0, 20, 50, 100):
-                        _, scenario_pred = _cached_extended_forecast(
-                            name, model_revision(name), dataset_revision(name), int(hours),
-                            str(future_date), growth)
-                        comparison[growth] = scenario_pred
-                comparison_fig = go.Figure()
-                scenario_colors = {0: '#1D4ED8', 20: '#087F8C', 50: '#7C3AED', 100: '#B45309'}
-                for growth, scenario_pred in comparison.items():
-                    comparison_fig.add_trace(go.Scatter(
-                        x=scenario_pred.index, y=scenario_pred.values, mode='lines',
-                        name=f'{growth}% demand growth',
-                        line=dict(color=scenario_colors[growth], width=3, dash={0:'solid',20:'dash',50:'dot',100:'dashdot'}[growth]),
-                        hovertemplate='%{x|%d %b %Y %H:%M}<br>Demand: %{y:.3f} kW<extra>' + str(growth) + '% growth</extra>'))
-                comparison_fig.add_hline(y=capacity, line_color='#B91C1C',
-                                         line_dash='dash', annotation_text='Grid capacity',
-                                         annotation_font_color='#7F1D1D')
-                comparison_fig.add_hline(y=capacity * 0.8, line_color='#92400E',
-                                         line_dash='dot', annotation_text='80% warning',
-                                         annotation_font_color='#78350F')
-                comparison_fig.update_layout(
-                    title='Future demand prediction by fleet-growth scenario',
-                    height=440, font=dict(size=15, color='#111827'),
-                    paper_bgcolor='#FFFFFF', plot_bgcolor='#F8FAFC',
-                    xaxis=dict(title='Date and time', tickfont=dict(color='#111827', size=14),
-                               gridcolor='#CBD5E1'),
-                    yaxis=dict(title='Predicted demand (kW)', tickfont=dict(color='#111827', size=14),
-                               gridcolor='#CBD5E1', rangemode='tozero'),
-                    legend=dict(orientation='h', y=1.12, x=0, font=dict(size=14, color='#111827')),
-                    margin=dict(l=65, r=35, t=100, b=65), hovermode='x unified')
-                st.plotly_chart(comparison_fig, use_container_width=True)
-                # Differences are plotted separately because the recursive model can
-                # converge to nearly identical outputs for distinct growth assumptions.
-                baseline = comparison[0]
-                delta_fig = go.Figure()
-                for growth in (20, 50, 100):
-                    delta = comparison[growth].subtract(baseline)
-                    delta_fig.add_trace(go.Scatter(
-                        x=delta.index, y=delta.values, mode='lines',
-                        name=f'{growth}% vs 0% growth',
-                        line=dict(color=scenario_colors[growth], width=3),
-                        hovertemplate='%{x|%d %b %Y %H:%M}<br>Difference: %{y:+.4f} kW<extra></extra>'))
-                delta_fig.add_hline(y=0, line_color='#334155', line_width=1)
-                delta_fig.update_layout(
-                    title='Change in prediction relative to 0% growth', height=340,
-                    font=dict(size=15, color='#0F172A'),
-                    paper_bgcolor='#FFFFFF', plot_bgcolor='#F8FAFC',
-                    xaxis=dict(title='Date and time', tickfont=dict(color='#0F172A', size=14), gridcolor='#CBD5E1'),
-                    yaxis=dict(title='Demand difference (kW)', tickfont=dict(color='#0F172A', size=14), gridcolor='#CBD5E1', zeroline=True),
-                    legend=dict(orientation='h', y=1.15, x=0, font=dict(size=14, color='#0F172A')),
-                    margin=dict(l=75, r=30, t=95, b=65), hovermode='x unified')
-                st.plotly_chart(delta_fig, use_container_width=True)
-                max_difference = max(float((comparison[g] - baseline).abs().max()) for g in (20, 50, 100))
-                # Keep the numerical sensitivity result in the diagnostics; avoid a large warning banner here.
-                summary = pd.DataFrame([
-                    {'Demand growth (%)': growth,
-                     'Peak demand (kW)': round(float(series.max()), 2),
-                     'Total energy (kWh)': round(float(series.sum()) * 0.25, 1),
-                     'Minimum headroom (kW)': round(float(capacity - series.max()), 2),
-                     'Hours at/above capacity': round(float((series >= capacity).sum()) * 0.25, 2),
-                     'Hours at/above 80%': round(float((series >= capacity * 0.8).sum()) * 0.25, 2)}
-                    for growth, series in comparison.items()
-                ])
-                st.markdown('''<style>
-                div[data-testid="stDataFrame"] {color: #0F172A !important;}
-                div[data-testid="stDataFrame"] * {color: #0F172A !important; font-weight: 550;}
-                </style>''', unsafe_allow_html=True)
-                st.dataframe(summary.style.set_properties(**{'color':'#112B4A','background-color':'#E7F1FC','font-weight':'700'}).set_table_styles([{'selector':'th','props':[('color','#102D50'),('background-color','#BEDCF9'),('font-weight','800')]}]).format({
-                    'Peak demand (kW)': '{:.2f}', 'Total energy (kWh)': '{:.1f}',
-                    'Minimum headroom (kW)': '{:.2f}',
-                    'Hours at/above capacity': '{:.2f}', 'Hours at/above 80%': '{:.2f}'
-                }), hide_index=True, use_container_width=True)
-                st.download_button('Download scenario comparison CSV', summary.to_csv(index=False),
-                                   file_name=f'{_slug(name)}_growth_comparison_{future_date}.csv',
-                                   mime='text/csv', key=f'download_growth_comparison_{_slug(name)}')
-                st.caption('Scenario differences reflect the assumed demand-growth adjustment and recursive '
-                           'LSTM response. They do not quantify predictive uncertainty.')
-            st.markdown("""
-            <style>
-            .opt-diag-hero {background:linear-gradient(115deg,#112b62 0%,#125b8a 55%,#087f8c 100%);border-radius:14px;padding:13px 19px;color:#fff;margin:8px 0 9px;box-shadow:0 8px 20px rgba(12,46,90,.16)}
-            .opt-diag-hero h3 {color:#fff!important;-webkit-text-fill-color:#fff!important;margin:0 0 7px!important;font-size:1.45rem!important}
-            .opt-diag-hero p {color:#e9f8ff!important;margin:0!important;font-size:1rem;line-height:1.55}
-            .opt-diag-card {background:#eef6ff;border:1px solid #c9e1fa;border-left:5px solid #1672b8;border-radius:12px;padding:10px 14px;margin:6px 0;color:#173455}
-            .opt-diag-card.amber {background:#fff6e7;border-color:#f5d8a4;border-left-color:#c46b09}
-            .opt-diag-card.green {background:#eafaf3;border-color:#b8e7d0;border-left-color:#16845d}
-            .opt-diag-card strong {color:#102a4a;font-size:1.03rem}
-            .opt-diag-card span {color:#29435e;line-height:1.55}
-            div[data-testid="stAppViewContainer"] .opt-diag-hero h3 {color:#fff!important;-webkit-text-fill-color:#fff!important;}
-            div[data-testid="stAppViewContainer"] .opt-diag-hero p {color:#f0fbff!important;-webkit-text-fill-color:#f0fbff!important;}
-            </style>
-            <div class="opt-diag-hero">
-              <h3>🔬 Model Intelligence &amp; Forecast Reliability</h3>
-              <p>Understand how fleet growth influences the LSTM, and whether its response fades as predictions are fed back into the model.</p>
-            </div>
-            """, unsafe_allow_html=True)
-            with st.expander('What does this diagnostic measure?', expanded=False):
-                st.markdown('The chart plots the **difference in predicted demand (kW)** between each growth scenario and the 0% baseline. A value near zero means the saved LSTM produces similar predictions under different growth inputs. This is a **responsiveness test**, not an accuracy score or a confidence interval. The model is not retrained.')
-            if st.button('Run model diagnostics', key=f'diagnostics_button_{_slug(name)}'):
-                st.session_state[f'diagnostics_run_{_slug(name)}'] = True
-            if st.session_state.get(f'diagnostics_run_{_slug(name)}'):
-                with st.spinner('Testing LSTM sensitivity across forecast horizons'):
-                    diagnostic_predictions = {}
-                    diagnostic_inputs = {}
-                    for diagnostic_growth in (0, 20, 50, 100):
-                        diagnostic_seed, diagnostic_pred = _cached_synthetic_forecast(
-                            name, model_revision(name), dataset_revision(name),
-                            str(future_date), diagnostic_growth, int(hours))
-                        diagnostic_inputs[diagnostic_growth] = diagnostic_seed
-                        diagnostic_predictions[diagnostic_growth] = diagnostic_pred
-                base_seed = diagnostic_inputs[0]
-                base_pred = diagnostic_predictions[0]
-                records = []
-                for diagnostic_growth in (0, 20, 50, 100):
-                    seed_values = diagnostic_inputs[diagnostic_growth].to_numpy(dtype=float)
-                    pred_values = diagnostic_predictions[diagnostic_growth].to_numpy(dtype=float)
-                    baseline_values = base_pred.to_numpy(dtype=float)
-                    for checkpoint_hours in (0.25, 1, 6, 12, 24, 48, 72):
-                        step = int(checkpoint_hours * 4) - 1
-                        if step >= len(pred_values):
-                            continue
-                        records.append({
-                            'Growth scenario (%)': diagnostic_growth,
-                            'Forecast hour': checkpoint_hours,
-                            'Input peak (kW)': float(np.max(seed_values)),
-                            'Input energy (kWh)': float(np.sum(seed_values) * 0.25),
-                            'LSTM prediction (kW)': float(pred_values[step]),
-                            'Baseline prediction (kW)': float(baseline_values[step]),
-                            'Difference vs baseline (kW)': float(pred_values[step] - baseline_values[step]),
-                        })
-                diagnostics = pd.DataFrame(records)
-                st.markdown('<div class="ov-section"><strong>📊 Scenario response by forecast horizon</strong><small>Detailed model diagnostics</small></div>', unsafe_allow_html=True)
-                st.caption('Positive values mean higher predicted demand than the 0% baseline; negative values mean lower demand. Values near zero indicate convergence.')
-                st.dataframe(diagnostics.style.set_properties(**{'color':'#112B4A','background-color':'#E7F1FC','font-weight':'700'}).set_table_styles([{'selector':'th','props':[('color','#102D50'),('background-color','#BEDCF9'),('font-weight','800')]}]).format({
-                    'Forecast hour': '{:.2f}', 'Input peak (kW)': '{:.3f}',
-                    'Input energy (kWh)': '{:.2f}', 'LSTM prediction (kW)': '{:.4f}',
-                    'Baseline prediction (kW)': '{:.4f}',
-                    'Difference vs baseline (kW)': '{:+.4f}',
-                }), hide_index=True, use_container_width=True)
-                diag_fig = go.Figure()
-                diag_colors = {20: '#087F8C', 50: '#7C3AED', 100: '#B45309'}
-                for diagnostic_growth in (20, 50, 100):
-                    sub = diagnostics[diagnostics['Growth scenario (%)'] == diagnostic_growth]
-                    diag_fig.add_trace(go.Scatter(
-                        x=sub['Forecast hour'], y=sub['Difference vs baseline (kW)'],
-                        mode='lines+markers', name=f'{diagnostic_growth}% vs 0%',
-                        line=dict(color=diag_colors[diagnostic_growth], width=3),
-                        marker=dict(size=9),
-                        hovertemplate='Hour %{x:g}<br>Difference %{y:+.4f} kW<extra>' + str(diagnostic_growth) + '% growth</extra>'))
-                diag_fig.add_hline(y=0, line_color='#334155', line_width=1)
-                diag_fig.update_layout(
-                    title=dict(text='How quickly does the model forget fleet growth?', font=dict(size=21, color='#112D54')),
-                    xaxis_title='Hours after prediction start',
-                    yaxis_title='Difference from 0% scenario (kW)',
-                    height=400, font=dict(size=15, color='#102A4A'),
-                    paper_bgcolor='#F3F8FF', plot_bgcolor='#EAF2FC',
-                    xaxis=dict(tickfont=dict(color='#142E50', size=14), gridcolor='#B9CEE7', zeroline=False),
-                    yaxis=dict(tickfont=dict(color='#142E50', size=14), gridcolor='#B9CEE7', zeroline=False),
-                    legend=dict(orientation='h', y=1.13, font=dict(color='#0F172A')),
-                    margin=dict(l=85, r=30, t=105, b=70), hovermode='x unified')
-                st.plotly_chart(diag_fig, use_container_width=True)
-                first_delta = float(diagnostic_predictions[100].iloc[0] - base_pred.iloc[0])
-                first_reference = max(float(base_pred.iloc[0]), 0.1)
-                early = first_delta
-                late = float(diagnostic_predictions[100].iloc[95] - base_pred.iloc[95]) if len(base_pred) >= 96 else None
-                col_a, col_b, col_c = st.columns(3)
-                with col_a:
-                    st.metric('Initial growth response', f'{first_delta:+.3f} kW', help='100% growth minus baseline at the first 15-minute prediction')
-                with col_b:
-                    st.metric('24-hour growth response', f'{late:+.3f} kW' if late is not None else 'Not available', help='100% growth minus baseline at the 24-hour prediction')
-                with col_c:
-                    if late is not None and abs(early) > 0.000001:
-                        fade_pct = 100 * (1 - abs(late) / abs(early))
-                        st.metric('Response reduction', f'{fade_pct:.0f}%' if fade_pct >= 0 else 'Increased', help='Reduction in absolute response from first prediction to hour 24')
-                    else:
-                        st.metric('Response reduction', 'Not available')
-                if abs(first_delta) < max(0.1, first_reference * 0.05):
-                    st.markdown('<div class="opt-diag-card amber"><strong>⚠️ Low immediate sensitivity</strong><br><span>The 100% growth input barely changes the first prediction. Review input scaling, training data and model fit before using this model for fleet-growth planning.</span></div>', unsafe_allow_html=True)
-                else:
-                    st.markdown('<div class="opt-diag-card green"><strong>✓ The model detects growth initially</strong><br><span>The first prediction responds to the growth-adjusted input. The chart shows whether this effect persists through the recursive forecast.</span></div>', unsafe_allow_html=True)
-                if late is not None and abs(early) > 0.1 and abs(late) < abs(early) * 0.2:
-                    st.markdown('<div class="opt-diag-card amber"><strong>⚠️ Growth signal fades by hour 24</strong><br><span>The 100% growth scenario difference has reduced by at least 80%. Recursive convergence is a likely contributor. Do not interpret this as evidence that real future fleet growth has no effect on electricity demand.</span></div>', unsafe_allow_html=True)
-                st.markdown('<div class="opt-diag-card"><strong>Why this matters</strong><br><span>If scenario lines converge, the LSTM alone may be unsuitable for estimating long-term fleet expansion. Use a separate growth-adjusted planning projection alongside the LSTM forecast, and validate accuracy using held-out measured data.</span></div>', unsafe_allow_html=True)
-                st.download_button('Download model diagnostics CSV', diagnostics.to_csv(index=False),
-                                   file_name=f'{_slug(name)}_lstm_diagnostics_{future_date}.csv',
-                                   mime='text/csv', key=f'download_diagnostics_{_slug(name)}')
-                st.caption('This is a sensitivity test, not an accuracy or uncertainty assessment. '
-                           'Validate forecast errors on held-out real observations before operational use.')
-            st.caption('The future-date predictions are conditional on simulated historical-pattern inputs. '
-                       'They have not been validated against actual demand on this date.')
+            st.caption('Future-date forecasts use historical-pattern inputs and have not been validated against actual demand on the selected date.')
         else:
-            st.caption('The saved LSTM forecasts from the latest available actual reading; '
-                       'it does not automatically receive live telemetry.')
+            st.caption('Forecasts start after the latest available reading; live telemetry is not automatically received.')
     except Exception as exc:
         st.error(f'Forecast unavailable: {exc}')
 

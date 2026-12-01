@@ -59,6 +59,30 @@ section[data-testid="stMain"] [data-testid="stButton"] button:not(:disabled):hov
 }
 
 
+
+/* Readable disabled controls. These declarations override the Streamlit theme
+   while preserving each button's disabled state and its original behaviour. */
+[data-testid="stAppViewContainer"] button:disabled,
+[data-testid="stAppViewContainer"] button[aria-disabled="true"] {
+  background: #cbd5e1 !important;
+  background-image: none !important;
+  border: 1px solid #64748b !important;
+  color: #1e293b !important;
+  -webkit-text-fill-color: #1e293b !important;
+  opacity: 1 !important;
+  filter: none !important;
+  text-shadow: none !important;
+  cursor: not-allowed !important;
+}
+[data-testid="stAppViewContainer"] button:disabled *,
+[data-testid="stAppViewContainer"] button[aria-disabled="true"] * {
+  color: #1e293b !important;
+  -webkit-text-fill-color: #1e293b !important;
+  opacity: 1 !important;
+  filter: none !important;
+  text-shadow: none !important;
+}
+
 /* Optivolt nine-depot performance: explicit visual hierarchy, without replacing widgets. */
 .ov-perf-eyebrow {color:#2563eb;font-size:.77rem;font-weight:800;letter-spacing:.11em;margin:.25rem 0 .55rem;}
 .ov-perf-title {color:#102a56;font-size:clamp(1.85rem,2.7vw,2.8rem);font-weight:800;letter-spacing:-.035em;line-height:1.17;margin:0 0 .55rem;}
@@ -80,12 +104,12 @@ section[data-testid="stMain"] [data-testid="stButton"] button:not(:disabled):hov
 .st-key-ov_perf_result_kpis [data-testid="stMetricValue"] {color:#102a56 !important;}
 
 /* Primary actions: ensure readable white labels in all nested button nodes. */
-.stButton button[kind="primary"],
-.stButton button[data-testid="stBaseButton-primary"],
-.stFormSubmitButton button[kind="primary"] { color:#fff !important; font-weight:750 !important; }
-.stButton button[kind="primary"] *,
-.stButton button[data-testid="stBaseButton-primary"] *,
-.stFormSubmitButton button[kind="primary"] * { color:#fff !important; -webkit-text-fill-color:#fff !important; }
+.stButton button[kind="primary"]:not(:disabled),
+.stButton button[data-testid="stBaseButton-primary"]:not(:disabled),
+.stFormSubmitButton button[kind="primary"]:not(:disabled) { color:#fff !important; font-weight:750 !important; }
+.stButton button[kind="primary"]:not(:disabled) *,
+.stButton button[data-testid="stBaseButton-primary"]:not(:disabled) *,
+.stFormSubmitButton button[kind="primary"]:not(:disabled) * { color:#fff !important; -webkit-text-fill-color:#fff !important; }
 /* Compact spacing without hiding controls. */
 section[data-testid="stMain"] [data-testid="stVerticalBlock"] { gap:.48rem !important; }
 section[data-testid="stMain"] [data-testid="stMarkdownContainer"] h2,
@@ -988,6 +1012,19 @@ def optivolt_section(section: str) -> None:
         import demand_workspace
         demand_workspace.render(None if choice == "All 9 Depots" else choice)
         return
+    # System Alerts must display the same saved LSTM prediction and grid capacity
+    # that the Demand Prediction workspace used. Do not run the separate legacy
+    # forecasting pipeline here: it can produce a conflicting peak and threshold.
+    if section == "🚨 System Alerts":
+        import forecast_alerts
+        forecast_alerts.render(None if choice == "All 9 Depots" else choice)
+        return
+    # Reports use the very same saved LSTM forecast and capacity snapshot as
+    # Demand Prediction and System Alerts. No independent forecast is fitted.
+    if section == "📋 Reports":
+        import forecast_reports
+        forecast_reports.render(None if choice == "All 9 Depots" else choice)
+        return
     if section == "⚙️ Model Performance" and choice == "All 9 Depots":
         import depot_updates as dep
         options = dep.visible_depots()
@@ -1111,8 +1148,19 @@ def sidebar() -> None:
         previous = st.session_state.get("optivolt_portfolio_selection", "All 9 Depots")
         if previous not in optivolt_choices:
             st.session_state["optivolt_portfolio_selection"] = "All 9 Depots"
+        def _sidebar_depot_changed():
+            # Widget callbacks execute before the next page render, so synchronising
+            # here avoids modifying an already-created Streamlit widget.
+            new_depot = st.session_state.get("optivolt_portfolio_selection")
+            if new_depot in dep.visible_depots():
+                st.session_state["dw_forecast_depot"] = new_depot
+                st.session_state["current_depot"] = new_depot
+                for key in ("active_uploaded_pipeline", "active_uploaded_pipeline_depot", "_uploaded_horizon_cache"):
+                    st.session_state.pop(key, None)
+
         chosen = st.selectbox("Depot selection", optivolt_choices,
-                              key="optivolt_portfolio_selection", label_visibility="collapsed")
+                              key="optivolt_portfolio_selection", label_visibility="collapsed",
+                              on_change=_sidebar_depot_changed)
         st.caption("Portfolio overview" if chosen == "All 9 Depots" else f"LSTM depot: {chosen}")
         # Keep the authenticated workspace setting in sync when a named built-in depot is chosen.
         if chosen != "All 9 Depots" and keys:
@@ -1291,16 +1339,19 @@ section[data-testid="stMain"] [data-testid="stWidgetLabel"] {margin-bottom: .12r
 section[data-testid="stMain"] [data-testid="stAlert"] {padding: .55rem .8rem !important; margin: .2rem 0 !important;}
 section[data-testid="stMain"] [data-testid="stPlotlyChart"] {margin: .2rem 0 .4rem !important;}
 /* Streamlit may wrap the button label in a nested paragraph/span. */
-.stButton button[kind="primary"], .stButton button[data-testid="stBaseButton-primary"],
-.stFormSubmitButton button[kind="primary"],
-.stButton button[kind="primary"] *, .stButton button[data-testid="stBaseButton-primary"] *,
-.stFormSubmitButton button[kind="primary"] * {
+.stButton button[kind="primary"]:not(:disabled),
+.stButton button[data-testid="stBaseButton-primary"]:not(:disabled),
+.stFormSubmitButton button[kind="primary"]:not(:disabled),
+.stButton button[kind="primary"]:not(:disabled) *,
+.stButton button[data-testid="stBaseButton-primary"]:not(:disabled) *,
+.stFormSubmitButton button[kind="primary"]:not(:disabled) * {
   color: #fff !important; -webkit-text-fill-color:#fff !important; font-weight:750 !important;
 }
-.stButton button[kind="primary"], .stFormSubmitButton button[kind="primary"] {text-shadow: 0 1px 1px rgba(0,0,0,.16);}
+.stButton button[kind="primary"]:not(:disabled),
+.stFormSubmitButton button[kind="primary"]:not(:disabled) {text-shadow: 0 1px 1px rgba(0,0,0,.16);}
 /* Public login/register actions may be ordinary Streamlit buttons. */
-[data-testid="stMain"] .stButton button[style*="background"],
-[data-testid="stMain"] .stButton button[style*="background"] * {color:#fff !important;}
+[data-testid="stMain"] .stButton button[style*="background"]:not(:disabled),
+[data-testid="stMain"] .stButton button[style*="background"]:not(:disabled) * {color:#fff !important;}
 /* Use the available width to the right of the permanent blue sidebar. */
 [data-testid="stMainBlockContainer"],
 [data-testid="stMainBlockContainer"] > div,
@@ -1326,6 +1377,63 @@ section[data-testid="stMain"] .block-container {
       padding-left: 1rem !important;
       padding-right: 1rem !important;
   }
+}
+
+/* Admin and dashboard contrast: readable active/disabled controls, without changing behavior. */
+section[data-testid="stMain"] [data-testid="stButton"] button:disabled,
+section[data-testid="stMain"] [data-testid="stDownloadButton"] button:disabled,
+section[data-testid="stMain"] [data-testid="stFormSubmitButton"] button:disabled,
+section[data-testid="stMain"] .stButton button:disabled,
+section[data-testid="stMain"] .stDownloadButton button:disabled,
+section[data-testid="stMain"] .stFormSubmitButton button:disabled {
+  background: #d9e1ed !important;
+  background-image: none !important;
+  border: 1px solid #94a3b8 !important;
+  color: #334155 !important;
+  -webkit-text-fill-color: #334155 !important;
+  opacity: 1 !important;
+  text-shadow: none !important;
+  box-shadow: none !important;
+  cursor: not-allowed !important;
+  transform: none !important;
+}
+section[data-testid="stMain"] [data-testid="stButton"] button:disabled *,
+section[data-testid="stMain"] [data-testid="stDownloadButton"] button:disabled *,
+section[data-testid="stMain"] [data-testid="stFormSubmitButton"] button:disabled *,
+section[data-testid="stMain"] .stButton button:disabled *,
+section[data-testid="stMain"] .stDownloadButton button:disabled *,
+section[data-testid="stMain"] .stFormSubmitButton button:disabled * {
+  color: #334155 !important;
+  -webkit-text-fill-color: #334155 !important;
+  opacity: 1 !important;
+  text-shadow: none !important;
+}
+/* Disabled form widgets: distinguish inactive state while keeping values legible. */
+section[data-testid="stMain"] input:disabled,
+section[data-testid="stMain"] textarea:disabled,
+section[data-testid="stMain"] [data-baseweb="input"] input:disabled,
+section[data-testid="stMain"] [data-baseweb="textarea"] textarea:disabled,
+section[data-testid="stMain"] [data-baseweb="select"] [aria-disabled="true"],
+section[data-testid="stMain"] [data-baseweb="select"] [aria-disabled="true"] * {
+  background-color: #e2e8f0 !important;
+  color: #334155 !important;
+  -webkit-text-fill-color: #334155 !important;
+  opacity: 1 !important;
+}
+section[data-testid="stMain"] [data-testid="stWidgetLabel"] p,
+section[data-testid="stMain"] [data-testid="stWidgetLabel"] label,
+section[data-testid="stMain"] [data-testid="stExpander"] summary {
+  color: #26364b !important;
+  opacity: 1 !important;
+}
+/* Notices and audit panels on light backgrounds must use dark legible text. */
+section[data-testid="stMain"] [data-testid="stAlert"] p,
+section[data-testid="stMain"] [data-testid="stAlert"] li,
+section[data-testid="stMain"] [data-testid="stAlert"] strong,
+section[data-testid="stMain"] [data-testid="stCaptionContainer"] p {
+  color: #243449 !important;
+  -webkit-text-fill-color: #243449 !important;
+  opacity: 1 !important;
 }
 </style>""", unsafe_allow_html=True)
 st.logo(str(config.ASSETS_DIR / "logo.svg"), size="large", icon_image=ICON)

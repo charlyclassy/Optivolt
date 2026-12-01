@@ -1,0 +1,11 @@
+{
+  "test_mae_kw": 1.6746460831742822,
+  "test_rmse_kw": 3.3964746331008024,
+  "test_r2": 0.9438260917733716,
+  "test_mape_pct": 35.42282139184974,
+  "depot": "Premier Park",
+  "model_kind": "short",
+  "training_source": "historical CSV only",
+  "evaluation": "one-step observed holdout",
+  "real_test_start": "2022-05-28 00:00:00"
+}
