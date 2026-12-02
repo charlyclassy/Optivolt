@@ -3777,6 +3777,73 @@ with st.sidebar:
     )
     # Built-in project depots are protected; uploaded depots are appended.
     uploaded_registry = st.session_state.get("uploaded_depots_registry", {})
+    _planning_registered = False
+    # Registered-depot performance uses saved depot-specific evaluation evidence.
+    if (st.session_state.get("_optivolt_requested_section") == "⚙️ Model Performance"
+            and st.session_state.get("_optivolt_integrated_navigation")
+            and st.session_state["current_depot"] not in REAL_DEPOTS):
+        import depot_updates as _perf_dep
+        import json as _perf_json
+        _target = st.session_state["current_depot"]
+        st.title(f"Model Performance · {_target}")
+        if _target not in _perf_dep.visible_depots():
+            st.warning("The selected depot is not available. Review Depot Setup.")
+            st.stop()
+        try:
+            _record = _perf_dep.registry().get(_target, {})
+            _active = _record.get("active", "Not activated")
+            _versions = _perf_dep.available_versions(_target)
+            _cap, _warn = _perf_dep.configured_thresholds(_target)
+            st.caption(f"Selected depot: {_target} · Active model: {_active} · Current planning threshold: {_cap:g} kW")
+            if not _versions:
+                st.info("No saved depot-specific training evaluation is available. Train and evaluate a model in Depot Setup. No other depot's results are substituted.")
+                st.stop()
+            _version = st.selectbox("Saved evaluation version", _versions,
+                index=_versions.index(_active) if _active in _versions else 0,
+                key=f"registered_performance_version_{_target}")
+            _meta_path = _perf_dep.depot_dir(_target) / "versions" / _version / "metadata.json"
+            if not _meta_path.is_file():
+                st.info("No saved held-out evaluation metadata is available for this model version.")
+                st.stop()
+            _meta = _perf_json.loads(_meta_path.read_text(encoding="utf-8"))
+            if _meta.get("depot") != _target or not _meta.get("candidate_metrics"):
+                st.warning("Verified evaluation results for this depot and version are unavailable.")
+                st.stop()
+            _rows = [{"Model": f"LSTM {_version}", **_meta["candidate_metrics"]}]
+            for _label, _key in [("Previous active model", "previous_active_metrics"),
+                                 ("Previous-day baseline", "previous_day_baseline_metrics")]:
+                if _meta.get(_key):
+                    _rows.append({"Model": _label, **_meta[_key]})
+            _results = pd.DataFrame(_rows)
+            st.markdown("### Saved held-out evaluation results")
+            st.caption("Recorded at training time; changing the current capacity does not recalculate these saved breach metrics. No retraining occurs on this page.")
+            st.dataframe(_results, hide_index=True, use_container_width=True)
+            for _metric in ("MAE (kW)", "RMSE (kW)", "R²", "Breach recall (%)", "False alarm ratio (%)"):
+                if _metric in _results and _results[_metric].notna().any():
+                    st.markdown(f"**{_metric}**")
+                    st.bar_chart(_results.set_index("Model")[_metric].dropna())
+            st.caption("These are saved one-step evaluation results, not validated multi-day forecasts. Baseline coverage may differ; see observation counts. Peak-demand MAE and training duration are not recorded in this metadata.")
+        except Exception as _exc:
+            st.error(f"Model Performance unavailable for {_target}: {_exc}")
+        st.stop()
+    if (st.session_state.get("_optivolt_requested_section") == "🚗 Scenario Analysis"
+            and st.session_state.get("_optivolt_integrated_navigation")
+            and st.session_state["current_depot"] not in REAL_DEPOTS):
+        import depot_updates as _planning_dep
+        _target = st.session_state["current_depot"]
+        if _target not in _planning_dep.visible_depots():
+            st.error(f"Selected depot {_target} is not available for planning.")
+            st.stop()
+        try:
+            _path = _planning_dep.data_path(_target)
+            if _path is None or not _path.is_file():
+                raise ValueError("Upload historical readings before planning.")
+            _capacity, _warning = _planning_dep.configured_thresholds(_target)
+            uploaded_registry = {_target: {"data_file": str(_path), "capacity_kw": _capacity, "warning_kw": _warning}}
+            _planning_registered = True
+        except Exception as _exc:
+            st.error(f"Planning unavailable for {_target}: {_exc}")
+            st.stop()
     uploaded_depot_names = sorted(uploaded_registry.keys())
     depot_options = REAL_DEPOTS.copy() + [
         name for name in uploaded_depot_names if name not in REAL_DEPOTS
@@ -3880,7 +3947,7 @@ try:
         active_uploaded_df = (
             st.session_state.get("uploaded_df")
             if st.session_state["current_depot"]
-            in st.session_state.get("uploaded_depots_registry", {})
+            in uploaded_registry
             else None
         )
 
@@ -3894,7 +3961,7 @@ try:
             else None
         )
 
-        if active_pipeline_in_session is not None:
+        if active_pipeline_in_session is not None and not _planning_registered:
             pipeline = dict(active_pipeline_in_session)
             requested_horizon = int(st.session_state["forecast_horizon"])
             current_pipeline_horizon = int(
@@ -3944,22 +4011,30 @@ try:
                     if active_uploaded_df is None or active_uploaded_df.empty:
                         st.warning("This depot has no saved readings. Upload data before planning.")
                         st.stop()
-                    _observations = _standardise_input(active_uploaded_df)["Demand_kW"].sort_index().dropna()
+                    _observations = (_planning_dep.observations(_depot).set_index("timestamp")["demand_kw"].sort_index()
+                                     if _planning_registered else _standardise_input(active_uploaded_df)["Demand_kW"].sort_index().dropna())
                     _observations = _observations[~_observations.index.duplicated(keep="last")]
                     _cap = float(st.session_state["grid_limit"])
                     st.markdown("### Depot Data & Forecasting Model")
                     _optivolt_info_cards([("SELECTED DEPOT", _depot),
                         ("HISTORICAL READINGS", f"{len(_observations):,}"),
                         ("GRID CAPACITY", f"{_cap:.1f} kW"),
-                        ("MODEL STATUS", "Source required")])
-                    st.warning("No active LSTM has been trained for this depot. Choose a saved source model explicitly to generate a transfer forecast.")
+                        ("MODEL STATUS", "Active saved model" if _planning_registered and all(p.is_file() for p in _planning_dep.active_paths(_depot)) else "Source required")])
+                    _native = _planning_registered and all(p.is_file() for p in _planning_dep.active_paths(_depot))
+                    if _planning_registered and not _native:
+                        st.warning("No active saved LSTM is available for this depot. Activate a compatible model in Depot Setup before planning.")
+                        st.stop()
+                    if _native:
+                        st.caption(f"Historical data: uploaded readings for {_depot} · Model: active saved LSTM for {_depot} (may be transferred).")
+                    else:
+                        st.warning("No active LSTM has been trained for this depot. Choose a saved source model explicitly to generate a transfer forecast.")
                     _sources = [
                         _name for _name in sorted(set(REAL_DEPOTS) | set(st.session_state.get("uploaded_depots_registry", {})))
                         if _name != _depot
                         and (MODEL_DIR / f"{_model_slug(_name)}.keras").is_file()
                         and (MODEL_DIR / f"{_model_slug(_name)}_scalers.npz").is_file()
                     ]
-                    _source = st.selectbox("Borrow a saved LSTM trained on", ["Select a source depot"] + _sources,
+                    _source = _depot if _native else st.selectbox("Borrow a saved LSTM trained on", ["Select a source depot"] + _sources,
                                            key="uploaded_planning_source")
                     _hours = st.selectbox("Forecast duration", [24, 48, 72, 168, 336, 720], key="uploaded_planning_hours",
                                           format_func=lambda n: f"{n} hours")
@@ -3989,11 +4064,11 @@ try:
                         np.diff(_observations.index[-LSTM_LOOKBACK:].asi8) == _interval.value))
                     if not _valid_seed:
                         st.info("A forecast requires 96 consecutive valid 15-minute readings at the end of the uploaded history.")
-                    if not _sources:
+                    if not _sources and not _native:
                         st.info("No compatible saved source-model artifacts are currently available.")
                     # Optional transfer evaluation: uses this depot's observed targets,
                     # not the source depot's archived model-comparison metrics.
-                    if _source != "Select a source depot":
+                    if not _native and _source != "Select a source depot":
                         if st.button("Evaluate borrowed LSTM on this depot's readings",
                                      key="uploaded_planning_transfer_evaluate"):
                             try:
@@ -4047,24 +4122,28 @@ try:
                             st.line_chart(pd.DataFrame({"Observed (kW)": _transfer["actual"],
                                                         "Borrowed LSTM (kW)": _transfer["predicted"]},
                                                        index=_transfer["timestamps"]))
-                    if st.button("Generate borrowed-model forecast", type="primary",
+                    if st.button("Generate baseline forecast" if _native else "Generate borrowed-model forecast", type="primary",
                                  disabled=(_source == "Select a source depot" or not _valid_seed),
                                  key="uploaded_planning_generate"):
                         try:
                             with st.spinner(f"Forecasting {_depot} with the {_source}-trained model..."):
                                 _signature = _saved_lstm_artifact_signature(_source)
-                                if _signature is None:
+                                if _native:
+                                    _, _forecast = _planning_dep._cached_extended_forecast(_depot, _planning_dep.model_revision(_depot), _planning_dep.dataset_revision(_depot), _hours, run_id=__import__("time").time_ns())
+                                    _times, _values = _forecast.index, _forecast.to_numpy()
+                                elif _signature is None:
                                     raise FileNotFoundError("The selected source model or scalers are no longer available.")
-                                _borrow_model, _borrow_scalers, _ = _load_saved_builtin_model(_source, _signature)
-                                if tuple(_borrow_model.input_shape[1:]) != (LSTM_LOOKBACK, 1):
-                                    raise ValueError("The source LSTM is not compatible with 96-reading demand windows.")
-                                if not all(k in _borrow_scalers for k in ("x_scaler", "y_scaler")):
-                                    raise ValueError("The source model's demand scalers are unavailable.")
-                                _times, _values = _recursive_forecast(_borrow_model, _observations,
-                                                                       _borrow_scalers, _hours)
+                                if not _native:
+                                    _borrow_model, _borrow_scalers, _ = _load_saved_builtin_model(_source, _signature)
+                                    if tuple(_borrow_model.input_shape[1:]) != (LSTM_LOOKBACK, 1):
+                                        raise ValueError("The source LSTM is not compatible with 96-reading demand windows.")
+                                    if not all(k in _borrow_scalers for k in ("x_scaler", "y_scaler")):
+                                        raise ValueError("The source model's demand scalers are unavailable.")
+                                    _times, _values = _recursive_forecast(_borrow_model, _observations,
+                                                                           _borrow_scalers, _hours)
                             st.session_state["uploaded_planning_result"] = {
                                 "depot": _depot, "source": _source, "hours": _hours,
-                                "source_artifacts": _saved_lstm_artifact_signature(_source),
+                                "source_artifacts": _planning_dep.model_revision(_depot) if _native else _saved_lstm_artifact_signature(_source),
                                 "times": _times, "values": _values,
                                 "history_end": str(_observations.index.max()),
                                 "history_fingerprint": hashlib.sha256(
@@ -4109,7 +4188,7 @@ try:
                         _m1.metric("Forecast peak", f"{np.max(_base):.2f} kW")
                         _m2.metric("Growth-adjusted peak", f"{np.max(_scenario):.2f} kW")
                         _m3.metric("Intervals above capacity", str(int(np.sum(_scenario > _cap))))
-                        _chart = pd.DataFrame({"Borrowed LSTM forecast (kW)": _base,
+                        _chart = pd.DataFrame({("Baseline forecast (kW)" if _native else "Borrowed LSTM forecast (kW)"): _base,
                                                "Growth scenario (kW)": _scenario,
                                                "Capacity (kW)": _cap}, index=_result["times"])
                         st.line_chart(_chart)
@@ -4121,7 +4200,7 @@ try:
                         _risk = "Capacity exceeded" if np.any(_scenario > _cap) else "No modelled capacity exceedance"
                         st.warning(_risk) if np.any(_scenario > _cap) else st.success(_risk)
                         st.caption("A load cap is a hypothetical operational constraint, not proof that the depot can enforce it. A borrowed LSTM has not been validated on this depot.")
-                        st.caption(f"Transfer model: {_source} → {_depot}. These are scenario estimates, not validated {_depot} model-performance results. "
+                        st.caption(f"Model assigned to {_depot}. These are scenario estimates, not validated model-performance results." if _native else f"Transfer model: {_source} → {_depot}. These are scenario estimates, not validated {_depot} model-performance results. "
                                    "Validate the borrowed model on this depot before operational decisions.")
                     else:
                         st.info("Select a source model and generate a forecast to view the growth scenario.")
