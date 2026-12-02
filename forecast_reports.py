@@ -19,7 +19,7 @@ from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, Tabl
 
 import depot_updates as dep
 import forecast_results_store
-from forecast_alerts import evaluate_snapshot, cards
+from forecast_alerts import evaluate_snapshot, panel
 
 
 def build_report(payload):
@@ -141,21 +141,22 @@ def render(selected=None):
     except (KeyError, TypeError, ValueError, OverflowError) as exc:
         st.error(f'The saved forecast cannot be reported: {exc}')
         return
-    st.caption(f"**Depot:** {depot} · **Active model:** {payload.get('model', 'LSTM')} · "
-               f"**Forecast period:** {risk['series'].index[0]:%d %b %Y %H:%M} – "
-               f"{risk['series'].index[-1]:%d %b %Y %H:%M} · "
-                f"**Forecast ref:** {forecast_results_store.forecast_reference(payload)}")
-    st.subheader('Executive summary')
-    st.write(f"Predicted peak demand is {risk['peak']:.2f} kW against {risk['capacity']:.2f} kW configured capacity. {status}.")
-    cards([('Predicted electricity use',f"{risk['series'].sum()*.25:.1f} kWh"),('Forecast peak',f"{risk['peak']:.2f} kW"),('Peak headroom',f"{risk['headroom']:.2f} kW"),('Forecast duration',f"{len(risk['series'])*.25:g} hours")])
+    fields = dict(report.itertuples(index=False, name=None))
+    def group(title, keys): return (title, [(key,fields[key]) for key in keys])
+    panel(f'{depot} — Operational asset report', [('',[(label,fields[key])]) for label,key in [('Predicted electricity use','Total Forecast Energy'),('Forecast peak','Predicted Peak'),('Peak headroom','Available Grid Headroom'),('Forecast duration','Forecast Horizon')]], subtitle=f"{fields['Active Model']} · {fields['Forecast Start']} – {fields['Forecast End']}", note=status)
+    panel('Grid capacity assessment', [group('Configured limits',['Grid Capacity Threshold','Configured Warning Threshold']),group('Forecast utilisation',['Peak Grid Utilisation','Peak Forecast Time'])], dark=False)
     import plotly.graph_objects as go
-    fig=go.Figure(go.Scatter(x=risk['series'].index,y=risk['series'].values,name='Predicted demand',line=dict(color='#087f8c')))
-    fig.add_hline(y=risk['capacity'],line_dash='dash',line_color='#dc2626',annotation_text='Grid capacity')
-    fig.add_hline(y=risk['warning'],line_dash='dot',line_color='#b45309',annotation_text='Configured warning')
-    fig.update_layout(height=320,yaxis_title='Demand (kW)',xaxis_title='Forecast time',template='plotly_white')
-    st.plotly_chart(fig,use_container_width=True)
-    st.subheader('Operational Asset Report Preview')
-    st.dataframe(report, use_container_width=True, hide_index=True, height=560)
+    with st.container(border=True):
+        st.subheader('Forecast demand and capacity thresholds')
+        fig=go.Figure(go.Scatter(x=risk['series'].index,y=risk['series'].values,name='Predicted demand',line=dict(color='#087f8c',width=2.5)))
+        for key,label,color,dash in [('capacity','Grid capacity','#dc2626','dash'),('warning','Configured warning','#b45309','dot')]:
+            fig.add_trace(go.Scatter(x=[risk['series'].index[0],risk['series'].index[-1]],y=[risk[key]]*2,name=f'{label} ({risk[key]:g} kW)',mode='lines',line=dict(color=color,dash=dash,width=2)))
+        fig.update_layout(height=370,yaxis_title='Demand (kW)',xaxis_title='Forecast time',template='plotly_white',font=dict(color='#334155'),margin=dict(l=55,r=25,t=55,b=55),legend=dict(orientation='h',y=1.12,x=0),hovermode='x unified')
+        st.plotly_chart(fig,use_container_width=True)
+    panel('Operational asset report details', [group('Asset information',['Depot Name','Active Model','Model Version']),group('Forecast coverage',['Forecast Start','Forecast End','Forecast Intervals']),group('Operational risk',['Capacity Risk Status','First Warning','First Capacity Breach','Forecast Warning Duration','Forecast Breach Duration']),group('Report traceability',['Forecast Reference','Forecast Generated'])],dark=False)
+    panel('Operational planning recommendation', [],subtitle=fields['Operational Recommendation'],note='Forecasts are estimates, not live meter readings. '+fields['Capacity Disclaimer'])
+    with st.expander('Full operational report table'):
+        st.dataframe(report,use_container_width=True,hide_index=True,height=560)
     with st.expander('Forecast interval detail'):
         st.dataframe(forecasts, use_container_width=True, hide_index=True, height=330)
     st.subheader('Export report')
