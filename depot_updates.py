@@ -116,6 +116,35 @@ def _save_registry(d):
     temp.write_text(json.dumps(d,indent=2),encoding='utf8')
     temp.replace(path)
 
+def configured_thresholds(name):
+    """One organisation-scoped source for operational capacity and warning."""
+    info = registry().get(name, {})
+    path = depot_dir(name) / 'planning_thresholds.json'
+    try:
+        saved = json.loads(path.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        saved = {}
+    # Existing registry values remain valid for uploaded depots.
+    override = st.session_state.get('depot_threshold_overrides', {}).get(name, {})
+    record = {**info, **override, **saved}
+    cap = float(record.get('capacity_kw', BUILTIN.get(name, 17.)))
+    warn = float(record.get('warning_kw', round(cap * .8, 1)))
+    if not np.isfinite(cap) or cap <= 0 or not np.isfinite(warn) or not 0 <= warn <= cap:
+        raise ValueError(f'Invalid configured thresholds for {name}. Review Depot Setup.')
+    return cap, warn
+
+
+def save_configured_thresholds(name, capacity, warning):
+    capacity, warning = float(capacity), float(warning)
+    if not np.isfinite(capacity) or not np.isfinite(warning) or capacity <= 0 or not 0 <= warning <= capacity:
+        raise ValueError('Warning must be between zero and the positive grid capacity.')
+    path = depot_dir(name) / 'planning_thresholds.json'
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp = path.with_suffix('.tmp')
+    temp.write_text(json.dumps({'capacity_kw': capacity, 'warning_kw': warning}), encoding='utf-8')
+    temp.replace(path)
+
+
 def _builtin_file(name):
     return ROOT / f"UKPN_OptimisePrime_{name.replace(' ','_')}.csv"
 
@@ -1160,6 +1189,14 @@ def render_fast_forecast(name):
     import plotly.graph_objects as go
     from datetime import date, timedelta
     st.markdown('''<style>
+    /* Local contrast overrides for the two forecast explanation headers. */
+    section[data-testid="stMain"] :is(.st-key-ov_forecast_methods_contrast,.st-key-ov_forecast_date_contrast) [data-testid="stExpander"] summary:is(summary,#ov-contrast-override) {
+        background:#edf3fa!important;color:#17365d!important;-webkit-text-fill-color:#17365d!important;
+    }
+    section[data-testid="stMain"] :is(.st-key-ov_forecast_methods_contrast,.st-key-ov_forecast_date_contrast) [data-testid="stExpander"] summary:is(summary,#ov-contrast-override) * {
+        color:#17365d!important;-webkit-text-fill-color:#17365d!important;
+    }
+    section[data-testid="stMain"] :is(.st-key-ov_forecast_methods_contrast,.st-key-ov_forecast_date_contrast) [data-testid="stExpander"] summary:is(summary,#ov-contrast-override) svg {fill:currentColor!important;}
     /* Compact, high-contrast styling for the demand forecasting page. */
     div[data-testid="stAppViewContainer"] {background: linear-gradient(160deg,#F1F6FF 0%,#F8FAFF 55%,#EDF9F7 100%);}
     div[data-testid="stAppViewContainer"] h1 {color:#12366B !important; letter-spacing:-.03em;}
@@ -1345,9 +1382,10 @@ def render_fast_forecast(name):
         else:
             st.caption('Historical scores do not establish reliability for every forecast duration or current operating condition.')
         st.caption('See Model Performance for all nine criteria, evaluation windows and detailed diagnostics. Capacity alerts require independent checks.')
-    with st.expander('Forecast methods and limitations', expanded=False):
-        st.write('LSTM 1 uses recursive predictions up to 72 hours. Extended hybrid forecasts use historical profiles after that. LSTM 2 provides a direct 30-day forecast after the latest observations when available. These are different evaluation scopes, not a matched comparison.')
-    with st.container(border=True):
+    with st.container(key="ov_forecast_methods_contrast"):
+        with st.expander('Forecast methods and limitations', expanded=False):
+            st.write('LSTM 1 uses recursive predictions up to 72 hours. Extended hybrid forecasts use historical profiles after that. LSTM 2 provides a direct 30-day forecast after the latest observations when available. These are different evaluation scopes, not a matched comparison.')
+    with st.container(border=True, key="ov_forecast_date_contrast"):
         st.markdown('<div class="ov-section"><strong>Forecast configuration</strong><small>Selected depot · prediction date</small></div>', unsafe_allow_html=True)
         st.markdown(f'<div class="ov-period"><strong>Selected depot:</strong> {_html.escape(str(name))} · <strong>Forecast horizon:</strong> {int(hours)} hours</div>', unsafe_allow_html=True)
         scenario = mode.startswith('Future demand prediction')
