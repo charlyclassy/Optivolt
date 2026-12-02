@@ -727,7 +727,7 @@ def render_upload(default_mode=None, embedded=False):
         -webkit-text-fill-color: #112B4A !important;
     }
     /* Metrics elsewhere in Depot Setup: prevent white-on-light cards. */
-    div[data-testid="stMetric"] {
+    div[class*="st-key-ov_depot_card_"] div[data-testid="stMetric"] {
         background: #17365D !important;
         background-image: none !important;
         border: 1px solid #3478F6 !important;
@@ -735,12 +735,12 @@ def render_upload(default_mode=None, embedded=False):
         border-radius: 16px !important;
         padding: 16px 18px !important;
     }
-    div[data-testid="stMetric"] [data-testid="stMetricLabel"],
-    div[data-testid="stMetric"] [data-testid="stMetricLabel"] *,
-    div[data-testid="stMetric"] [data-testid="stMetricValue"],
-    div[data-testid="stMetric"] [data-testid="stMetricValue"] *,
-    div[data-testid="stMetric"] [data-testid="stMetricDelta"],
-    div[data-testid="stMetric"] [data-testid="stMetricDelta"] * {
+    div[class*="st-key-ov_depot_card_"] div[data-testid="stMetric"] [data-testid="stMetricLabel"],
+    div[class*="st-key-ov_depot_card_"] div[data-testid="stMetric"] [data-testid="stMetricLabel"] *,
+    div[class*="st-key-ov_depot_card_"] div[data-testid="stMetric"] [data-testid="stMetricValue"],
+    div[class*="st-key-ov_depot_card_"] div[data-testid="stMetric"] [data-testid="stMetricValue"] *,
+    div[class*="st-key-ov_depot_card_"] div[data-testid="stMetric"] [data-testid="stMetricDelta"],
+    div[class*="st-key-ov_depot_card_"] div[data-testid="stMetric"] [data-testid="stMetricDelta"] * {
         color: #FFFFFF !important;
         -webkit-text-fill-color: #FFFFFF !important;
         opacity: 1 !important;
@@ -1160,8 +1160,11 @@ def render_fast_forecast(name):
     div[data-testid="stVerticalBlock"] {gap:.65rem;}
     div[data-testid="stElementContainer"] {margin-bottom:0 !important;}
     div[data-testid="stAppViewContainer"] [data-testid="stMetric"] {background:linear-gradient(135deg,#E6F1FF,#EFFBFC);border:1px solid #B9D5F6;border-top:4px solid #2563EB;border-radius:14px;padding:14px 16px;}
-    div[data-testid="stMetricValue"] {color:#102E54 !important;}
-    div[data-testid="stMetricLabel"] {color:#25466D !important;}
+    .st-key-ov_forecast_capacity [data-testid="stMetric"] {background:linear-gradient(145deg,#FBFDFF,#EEF4FC) !important;}
+    .st-key-ov_forecast_capacity [data-testid="stMetricLabel"],
+    .st-key-ov_forecast_capacity [data-testid="stMetricLabel"] * {color:#334155 !important;-webkit-text-fill-color:#334155 !important;opacity:1 !important;}
+    .st-key-ov_forecast_capacity [data-testid="stMetricValue"],
+    .st-key-ov_forecast_capacity [data-testid="stMetricValue"] * {color:#102E54 !important;-webkit-text-fill-color:#102E54 !important;opacity:1 !important;}
     div[data-testid="stAppViewContainer"] button[kind="primary"] {background:#1857B8;color:white;border-radius:10px;}
     div[data-testid="stDataFrame"] {border:1px solid #B9D5F6;border-radius:10px;}
     .optivolt-summary {background:linear-gradient(100deg,#DDEBFF,#DDF5F1);color:#12385C;
@@ -1254,7 +1257,8 @@ def render_fast_forecast(name):
                                  key=horizon_key, on_change=_on_horizon_change)
         with b:
             capacity, warning_threshold = configured_thresholds(name)
-            st.metric('Grid capacity (kW)', f'{capacity:g}')
+            with st.container(key='ov_forecast_capacity'):
+                st.metric('Grid capacity (kW)', f'{capacity:g}')
             st.caption(f'Warning threshold: {warning_threshold:g} kW · Edit in Depot Setup.')
 
         import long_term_lstm

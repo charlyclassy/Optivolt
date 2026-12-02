@@ -57,13 +57,21 @@ def render(selected=None):
                     _series = _snapshot['demand_kw']
                     _reference_reader = getattr(_ov_forecast_store, 'forecast_reference', None)
                     _ref = _reference_reader(_snapshot) if callable(_reference_reader) else None
-                    _col1, _col2, _col3 = st.columns(3)
-                    _col1.metric('Saved LSTM peak', f'{max(_series):.2f} kW')
-                    _current_capacity, _current_warning = dep.configured_thresholds(depot)
-                    _col2.metric('Current configured grid limit', f'{_current_capacity:.2f} kW')
-                    if float(_snapshot['capacity_kw']) != _current_capacity:
-                        st.caption('Saved forecast used a previous capacity setting; regenerate to refresh the shared snapshot.')
-                    _col3.metric('Forecast readings', f'{len(_series):,}')
+                    st.markdown("""<style>
+                    .st-key-ov_saved_forecast_metrics [data-testid="stMetric"] {background:linear-gradient(145deg,#FBFDFF,#EEF4FC) !important;}
+                    .st-key-ov_saved_forecast_metrics [data-testid="stMetricLabel"],
+                    .st-key-ov_saved_forecast_metrics [data-testid="stMetricLabel"] * {color:#334155 !important;-webkit-text-fill-color:#334155 !important;opacity:1 !important;}
+                    .st-key-ov_saved_forecast_metrics [data-testid="stMetricValue"],
+                    .st-key-ov_saved_forecast_metrics [data-testid="stMetricValue"] * {color:#102E54 !important;-webkit-text-fill-color:#102E54 !important;opacity:1 !important;}
+                    </style>""", unsafe_allow_html=True)
+                    with st.container(key='ov_saved_forecast_metrics'):
+                        _col1, _col2, _col3 = st.columns(3)
+                        _col1.metric('Saved LSTM peak', f'{max(_series):.2f} kW')
+                        _current_capacity, _current_warning = dep.configured_thresholds(depot)
+                        _col2.metric('Current configured grid limit', f'{_current_capacity:.2f} kW')
+                        if float(_snapshot['capacity_kw']) != _current_capacity:
+                            st.caption('Saved forecast used a previous capacity setting; regenerate to refresh the shared snapshot.')
+                        _col3.metric('Forecast readings', f'{len(_series):,}')
                     render_card('Shared LSTM forecast reference', f'{depot} · {_snapshot["model"]}. This saved prediction is the common baseline for Planning, System Alerts and Reports.', tone='blue', reference=_ref)
                     _status_reader = getattr(_ov_forecast_store, 'last_save_status', None)
                     _save_diagnostics = _status_reader() if callable(_status_reader) else {}
