@@ -1312,21 +1312,36 @@ def render_fast_forecast(name):
             model_title = 'LSTM 2 — Long-term forecast'
         elif hours > 72:
             method = 'Existing LSTM + historical profile'
-            model_title = 'LSTM 1 — Hybrid forecast'
+            model_title = 'Hybrid Demand Forecast'
         else:
             method = 'Existing LSTM + historical profile'
             model_title = 'LSTM 1 — Short-term forecast'
 
-        st.markdown(
-            '<div style="background:#17365D;border-left:4px solid #3478F6;'
-            'border-radius:10px;padding:10px 14px;margin-top:4px;">'
-            '<div style="color:#FFFFFF;-webkit-text-fill-color:#FFFFFF;'
-            'font-weight:750;font-size:15px;">'
-            'Selected method: ' + html.escape(model_title) + '</div>'
-            '</div>', unsafe_allow_html=True,
-        )
+        if method.startswith('Dedicated'):
+            explanation = 'The saved LSTM 2 generates a direct 30-day forecast from the latest observed demand.'
+        elif hours > 72:
+            explanation = 'Combines short-term LSTM 1 predictions (first 72 hours) with historical demand profiles for the remaining period. The hybrid method is not independently validated by the LSTM 1 evaluation.'
+        elif scenario_selected:
+            explanation = 'LSTM 1 uses historical-pattern input for the selected future start date.'
+        else:
+            explanation = 'LSTM 1 generates a short-term recursive forecast from the latest observed demand.'
         if hours == 720 and not long_term_ready:
-            st.caption('LSTM 2 unavailable — using LSTM 1.')
+            explanation += ' LSTM 2 is unavailable for this depot; the hybrid method is used instead.'
+        elif hours == 720 and scenario_selected:
+            explanation += ' To use LSTM 2, select Forecast from latest recorded demand.'
+        from streamlit.components.v1 import html as _method_frame
+        _method_frame(
+            '<!doctype html><html><head><meta charset="utf-8"><style>'
+            'body{margin:0;font:15px/1.45 Arial,sans-serif;color:#fff}'
+            '.method{background:#17365D;border-left:4px solid #3478F6;'
+            'border-radius:10px;padding:12px 14px;box-sizing:border-box}'
+            '.label{color:#8ce2d8;font-size:13px;font-weight:bold;margin:5px 0}'
+            'p{margin:0;color:#d3e2f4}</style></head><body><div class="method">'
+            '<strong>Selected method: ' + html.escape(model_title) + '</strong>'
+            '<div class="label">Automatic model selection</div><p>'
+            + html.escape(explanation) + '</p></div></body></html>',
+            height=150, scrolling=True,
+        )
     import html as _html
     import math as _math
     from lstm_evaluation_cards import load_evidence
@@ -1334,54 +1349,13 @@ def render_fast_forecast(name):
         _records = load_evidence(name)
     except (OSError, ValueError, KeyError, TypeError):
         _records = []
-    def _finite(value):
-        try:
-            n = float(value)
-            return n if _math.isfinite(n) else None
-        except (ValueError, TypeError):
-            return None
-    def _summary(title, description, base, risk, matching):
-        mae = _finite(base.get('test_mae_kw')) if matching else None
-        r2 = _finite(base.get('test_r2')) if matching else None
-        recall = _finite(risk.get('test_breach_recall')) if matching else None
-        threshold = _finite(risk.get('risk_capacity_kw')) if matching else None
-        if mae is None:
-            status = 'Matching evaluation unavailable'
-        elif r2 is not None and r2 < 0:
-            status = 'Improvement required'
-        else:
-            status = 'Historical demand accuracy recorded — validate before use'
-        if recall is None or threshold is None:
-            guidance = 'Capacity detection has not been established.'
-        elif recall == 0:
-            missed = _finite(risk.get('risk_fn'))
-            guidance = (f'Capacity alerts unreliable: {int(missed)} missed breach instances at {threshold:g} kW.' if missed is not None and missed > 0 else f'Zero recorded breach recall at {threshold:g} kW; check event counts.')
-        else:
-            guidance = f'Historical breach recall: {recall:.0%} at {threshold:g} kW.'
-        if threshold is not None and abs(threshold - float(capacity)) > 1e-6:
-            guidance += ' This differs from the selected grid limit.'
-        value = f'{mae:.2f} kW' if mae is not None else 'Unavailable'
-        return ('<div class="ov-model-summary" style="background:#f1f6fc!important;border:1px solid #41658c;border-top:4px solid #3478f6;border-radius:14px;padding:16px;min-width:0;">'
-                '<div style="color:#17365d!important;-webkit-text-fill-color:#17365d!important;font-size:19px;font-weight:800">'+_html.escape(title)+'</div>'
-                '<div style="color:#334155!important;-webkit-text-fill-color:#334155!important;font-size:14px;margin:4px 0 12px">'+_html.escape(description)+'</div>'
-                '<div style="background:#dce9f8!important;border-radius:9px;padding:10px;color:#334155!important;-webkit-text-fill-color:#334155!important;font-size:13px">Historical average interval error'
-                '<div style="color:#17365d!important;-webkit-text-fill-color:#17365d!important;font-size:23px;font-weight:800">'+_html.escape(value)+'</div></div>'
-                '<div style="color:#854d0e!important;-webkit-text-fill-color:#854d0e!important;font-weight:700;margin-top:10px">'+_html.escape(status)+'</div>'
-                '<div style="color:#334155!important;-webkit-text-fill-color:#334155!important;font-size:14px;margin-top:5px">'+_html.escape(guidance)+'</div></div>')
-    st.markdown('<div class="ov-section"><strong>Forecasting model overview</strong><small>Historical evidence</small></div>', unsafe_allow_html=True)
-    _cards = []
-    for i, title in enumerate(('LSTM 1 · Short-term', 'LSTM 2 · Long-term')):
-        base, risk = (_records[i][1], _records[i][2]) if len(_records)>i else ({}, {})
-        matching = (v.get('active','original') == 'original' and data_path(name) == _builtin_file(name)) if i == 0 else long_term_ready and data_path(name) == _builtin_file(name)
-        _cards.append(_summary(title, 'Recursive evaluation' if i == 0 else 'Direct evaluation', base, risk, matching))
-    st.markdown('<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));gap:12px">'+''.join(_cards)+'</div>', unsafe_allow_html=True)
-    with st.container(border=True):
-        st.markdown('**Forecasting guidance**')
-        if scenario_selected or hours > 72 and not method.startswith('Dedicated'):
-            st.caption('The selected historical-pattern or hybrid method is not directly validated by these model scores. Treat results as planning estimates.')
-        else:
-            st.caption('Historical scores do not establish reliability for every forecast duration or current operating condition.')
-        st.caption('See Model Performance for all nine criteria, evaluation windows and detailed diagnostics. Capacity alerts require independent checks.')
+    from forecast_outlook_cards import render_reliability
+    _long = method.startswith('Dedicated')
+    _idx = int(_long)
+    _base, _risk = (_records[_idx][1], _records[_idx][2]) if len(_records) > _idx else ({}, {})
+    _matching = data_path(name) == _builtin_file(name) and (_long or v.get('active', 'original') == 'original')
+    render_reliability(_long, _base if _matching else {}, _risk if _matching else {},
+                       scenario_selected or (hours > 72 and not _long), hours)
     with st.container(key="ov_forecast_methods_contrast"):
         with st.expander('Forecast methods and limitations', expanded=False):
             st.write('LSTM 1 uses recursive predictions up to 72 hours. Extended hybrid forecasts use historical profiles after that. LSTM 2 provides a direct 30-day forecast after the latest observations when available. These are different evaluation scopes, not a matched comparison.')
