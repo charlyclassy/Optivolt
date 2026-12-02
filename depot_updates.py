@@ -502,7 +502,19 @@ def _compatibility_report(model_name, uploaded):
     """Show explicit data and model checks before allowing evaluation."""
     checks=[]
     def add(item, ok, detail):
-        checks.append({'Compatibility criterion':item,'Result':'PASS' if ok else 'FAIL','Details':detail})
+        actions = {
+            'Required data columns': 'Upload a file containing timestamp and demand_kw columns.',
+            'Valid timestamps and non-negative demand': 'Clean invalid timestamps and demand values before evaluation.',
+            '15-minute timestamp alignment': 'Apply timestamp corrections and revalidate.',
+            'No duplicate timestamps': 'Resolve duplicate timestamps before evaluation.',
+            'Continuous 96-step input and target': 'Upload more continuous 15-minute observations; do not fill gaps artificially.',
+            'Saved model and scaler files': 'Select another saved model or restore its missing artifacts.',
+            'LSTM input shape': 'Select a model with a 96-step, single-feature input.',
+            'Scaler parameters': 'Select another model or restore valid matching scaler files.',
+            'Model loading': 'Select another saved model or inspect its model and scaler files.',
+        }
+        checks.append({'Compatibility criterion':item,'Result':'PASS' if ok else 'FAIL','Details':detail,
+                       'Recommended Action':'No action required.' if ok else actions.get(item,'Review the failed check.')})
     required={'timestamp','demand_kw'}
     schema=required.issubset(uploaded.columns)
     add('Required data columns',schema,'timestamp and demand_kw required')
@@ -512,8 +524,9 @@ def _compatibility_report(model_name, uploaded):
     values=pd.to_numeric(uploaded.demand_kw,errors='coerce')
     valid=timestamps.notna() & values.notna() & np.isfinite(values) & (values>=0)
     add('Valid timestamps and non-negative demand',bool(valid.all()),f'{int(valid.sum()):,} of {len(uploaded):,} valid rows')
-    aligned=bool(((timestamps.dropna().dt.minute % 15)==0).all() and (timestamps.dropna().dt.second==0).all())
-    add('15-minute timestamp alignment',aligned,'All timestamps must fall on a 15-minute boundary')
+    off_grid=int((timestamps.dropna()!=timestamps.dropna().dt.floor('15min')).sum())
+    aligned=off_grid==0
+    add('15-minute timestamp alignment',aligned,'All timestamps are aligned to 15-minute boundaries.' if aligned else f'{off_grid:,} timestamps are outside 15-minute boundaries.')
     duplicate=bool(timestamps.dropna().duplicated().any())
     add('No duplicate timestamps',not duplicate,'Duplicate readings must be resolved before evaluation' if duplicate else 'No duplicates detected')
     try:
@@ -892,9 +905,35 @@ def render_upload(default_mode=None, embedded=False):
                 st.caption('Bexleyheath is the default reference model. You can select any of the nine UKPN demonstration models. Model compatibility is verified against the uploaded observations before evaluation.')
                 model_names=list(BUILTIN)
                 chosen_model=st.selectbox('Saved LSTM model to evaluate',model_names,index=model_names.index('Bexleyheath'),key='compat_model_selection')
-                compatible,checks=_compatibility_report(chosen_model,incoming)
+                correction_key=f'compat_alignment_{_slug(name)}'
+                upload_hash=hashlib.sha256(blob).hexdigest()
+                corrected=st.session_state.get(correction_key)==upload_hash
+                evaluation_data=_regular(incoming).rename('demand_kw').reset_index() if corrected else incoming
+                compatible,checks=_compatibility_report(chosen_model,evaluation_data)
                 st.markdown('**Compatibility criteria — results**')
                 st.dataframe(pd.DataFrame(checks),hide_index=True,use_container_width=True)
+                failed=[row for row in checks if row['Result']=='FAIL']
+                if failed:
+                    with st.container(border=True):
+                        st.markdown('**Compatibility issues detected**')
+                        st.write(f'{len(checks)-len(failed)} of {len(checks)} checks passed; {len(failed)} failed.')
+                        for row in failed:
+                            st.write(row['Compatibility criterion'] + ': ' + row['Recommended Action'])
+                        if any(row['Compatibility criterion']=='15-minute timestamp alignment' for row in failed):
+                            st.caption('Align timestamps by flooring to 15-minute boundaries and averaging overlapping readings. Missing intervals are preserved. This corrects the evaluation dataset only; saved depot data and model weights are unchanged.')
+                            if st.button('Apply Corrections & Revalidate',key='apply_compat_alignment',type='primary'):
+                                st.session_state[correction_key]=upload_hash
+                                st.session_state.pop(f'eval_{_slug(name)}',None)
+                                st.rerun()
+                if corrected:
+                    with st.container(border=True):
+                        st.markdown('**Timestamp corrections applied**')
+                        st.write(f'{len(incoming):,} cleaned readings → {len(evaluation_data):,} aligned time slots. {len(incoming)-len(evaluation_data):,} overlapping readings consolidated. Missing intervals were not filled.')
+                        if compatible:
+                            st.success(f'Compatibility issues resolved — all {len(checks)} checks passed.')
+                        else:
+                            st.warning('Timestamp corrections applied; remaining failed checks must be resolved before evaluation.')
+                        st.caption('Corrections apply to the evaluation dataset only. Original upload, saved observations and model weights remain unchanged.')
                 if compatible:
                     st.success(f'PASS — {chosen_model} model is technically compatible with the uploaded data. You can evaluate its predictive accuracy below.')
                     if chosen_model != name:
@@ -904,10 +943,10 @@ def render_upload(default_mode=None, embedded=False):
                 selected_metrics = _selected_metric_columns()
                 if st.button(f'Evaluate {chosen_model} model on uploaded data',disabled=not compatible,key='evaluate_uploaded_model'):
                     with st.spinner(f'Evaluating {chosen_model} saved LSTM on continuous 96-reading input windows'):
-                        result, baseline, matched = _evaluate_with_baseline(chosen_model,incoming,capacity)
-                    st.session_state[f'eval_{_slug(name)}']={'hash':hashlib.sha256(blob).hexdigest(),'model':chosen_model,'scores':result,'baseline':baseline,'matched':matched}
+                        result, baseline, matched = _evaluate_with_baseline(chosen_model,evaluation_data,capacity)
+                    st.session_state[f'eval_{_slug(name)}']={'hash':upload_hash,'corrected':corrected,'model':chosen_model,'scores':result,'baseline':baseline,'matched':matched}
                 evaluated=st.session_state.get(f'eval_{_slug(name)}')
-                if evaluated and evaluated.get('hash')==hashlib.sha256(blob).hexdigest() and evaluated.get('model')==chosen_model:
+                if evaluated and evaluated.get('hash')==upload_hash and evaluated.get('corrected',False)==corrected and evaluated.get('model')==chosen_model:
                     st.markdown(f'**Evaluation results — {chosen_model} saved LSTM**')
                     st.dataframe(pd.DataFrame([{k:evaluated['scores'].get(k) for k in selected_metrics} | {'Observations':evaluated['scores'].get('Observations')}]),hide_index=True,use_container_width=True)
                     if evaluated.get('baseline') and evaluated.get('matched'):
