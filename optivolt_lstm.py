@@ -7667,7 +7667,7 @@ elif nav_selection == "⚙️ Model Performance":
                 'h2{margin:0 0 8px;font-size:23px}p{margin:10px 0;line-height:1.4}.grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}'
                 '.tile{background:#20466d;border-radius:10px;padding:13px;border-top:3px solid #42ced1}small,span{color:#d3e2f4;display:block;font-size:13px}strong{display:block;font-size:25px;margin:7px 0} @media(max-width:650px){.grid{grid-template-columns:repeat(2,minmax(0,1fr))}}'
                 '</style></head><body><section><h2>' + _perf_escape(str(_performance_depot)) + ' — Model Performance Dashboard</h2>'
-                '<p style="color:#c9dcef">Original saved model · historical held-out evaluation</p><p style="color:#d3e2f4">' + _perf_escape(_performance_period) + ' · Selected depot readings only</p><div class="grid">' + _tile_html + '</div>'
+                '<p style="color:#c9dcef">Original saved model · Historical held-out evaluation · Selected depot readings only</p><div class="grid">' + _tile_html + '</div>'
                 '<p style="color:#91e5da">' + _perf_escape(_assessment) + '</p><p style="font-size:13px;color:#d3e2f4">Not validation of multi-step or hybrid forecasts. Average error alone does not establish breach detection reliability.</p></section></body></html>', height=540, scrolling=True)
             # The duplicate two-model score table and the coloured review/retrain
             # banner are intentionally omitted from the presentation view.
@@ -8109,8 +8109,28 @@ elif nav_selection == "⚙️ Model Performance":
     # This section is the original saved model evaluation, not the experiment being trained above.
     _legacy_start = y_test.index.min().strftime("%d %b %Y %H:%M") if len(y_test) else "Not recorded"
     _legacy_end = y_test.index.max().strftime("%d %b %Y %H:%M") if len(y_test) else "Not recorded"
-    st.markdown("### Original saved LSTM evaluation")
-    st.caption("Saved historical evaluation; optional training experiments are separate and do not replace these results.")
+    from html import escape as _evaluation_escape
+    from streamlit.components.v1 import html as _evaluation_scope_frame
+    _evaluation_scope_frame(f"""
+    <!doctype html><html><head><meta charset="utf-8"><style>
+    * {{box-sizing:border-box}} body {{margin:0;font-family:Arial,sans-serif;line-height:1.45}}
+    .scope {{background:#17365d;color:#fff;border-radius:16px;border-top:4px solid #28b9bc;padding:20px}}
+    h2 {{font-size:23px;margin:0 0 8px;color:#fff}} p {{margin:6px 0;color:#dce9fa;font-size:15px}}
+    .facts {{display:grid;grid-template-columns:1fr 2fr 1fr;gap:10px;margin:14px 0}}
+    .fact {{background:#21466e;border-radius:10px;padding:12px;min-width:0;overflow-wrap:anywhere}}
+    .fact span {{display:block;color:#c4d9ef;font-size:13px}} .fact strong {{display:block;color:white;font-size:17px;margin-top:4px}}
+    @media(max-width:650px) {{.facts {{grid-template-columns:1fr}}}}
+    </style></head><body><section class="scope">
+    <h2>Original saved LSTM evaluation</h2>
+    <p>Historical held-out evidence · Previous-day same-time baseline comparison</p>
+    <div class="facts">
+    <div class="fact"><span>Selected depot</span><strong>{_evaluation_escape(str(st.session_state['current_depot']))}</strong></div>
+    <div class="fact"><span>Evaluation period</span><strong>{_evaluation_escape(_legacy_start)} – {_evaluation_escape(_legacy_end)}</strong></div>
+    <div class="fact"><span>Held-out readings</span><strong>{len(y_test):,}</strong></div>
+    </div>
+    <p>Both models use the same untouched held-out test period. Optional training experiments are separate and do not replace these results.</p>
+    </section></body></html>
+    """, height=255, scrolling=True)
     with st.expander("Model health, traceability & uncertainty", expanded=False):
         st.subheader("Model Health & Traceability")
         st.markdown(
@@ -8141,15 +8161,6 @@ elif nav_selection == "⚙️ Model Performance":
             "The forecast range is an empirical uncertainty indicator derived from held-out residuals."
         )
 
-    metric_test_start = y_test.index.min().strftime("%d %b %Y")
-    metric_test_end = y_test.index.max().strftime("%d %b %Y")
-    st.caption(
-        f"Metric scope: **{st.session_state['current_depot']}** | "
-        f"same untouched held-out test period for LSTM and baseline: "
-        f"**{metric_test_start} – {metric_test_end}** | "
-        f"**{len(y_test):,} observations**"
-    )
-    
     # Custom metric cards are used instead of st.metric so the full labels
     # remain visible without Streamlit truncating them with ellipses.
     # Accuracy summary is calculated from the complete held-out dataset,
