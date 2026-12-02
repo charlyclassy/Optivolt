@@ -3752,6 +3752,44 @@ if not st.session_state.get("user") or not st.session_state.get("authenticated")
     st.error("Sign in through the main Optivolt workspace.")
     st.stop()
 
+# Registered-depot archive must never fall through to the bundled depot pipeline.
+if (st.session_state.get("_optivolt_requested_section") == "📜 Archive History"
+        and st.session_state.get("_optivolt_integrated_navigation")
+        and st.session_state["current_depot"] not in REAL_DEPOTS):
+    import depot_updates as _archive_dep
+    import json as _archive_json
+    _archive_target = st.session_state["current_depot"]
+    st.sidebar.caption(f"Active depot: {_archive_target} (main sidebar selector)")
+    st.title("📜 Archive History")
+    st.caption(f"Selected depot: {_archive_target} · Saved historical evaluation")
+    if _archive_target not in _archive_dep.visible_depots():
+        st.warning("Selected depot is unavailable. Review Depot Setup.")
+        st.stop()
+    try:
+        _archive_active = _archive_dep.registry().get(_archive_target, {}).get("active")
+        _archive_versions = _archive_dep.available_versions(_archive_target)
+        if not _archive_versions:
+            st.info("No saved evaluation is available for this depot. Train and evaluate a model in Depot Setup.")
+            st.stop()
+        _archive_version = st.selectbox("Saved evaluation version", _archive_versions,
+            index=_archive_versions.index(_archive_active) if _archive_active in _archive_versions else 0,
+            key=f"registered_archive_version_{_archive_target}")
+        _archive_path = _archive_dep.depot_dir(_archive_target) / "versions" / _archive_version / "metadata.json"
+        if not _archive_path.is_file():
+            st.info("No saved evaluation metadata is available for this version.")
+            st.stop()
+        _archive_meta = _archive_json.loads(_archive_path.read_text(encoding="utf-8"))
+        if _archive_meta.get("depot") != _archive_target or not _archive_meta.get("candidate_metrics"):
+            st.warning("Verified evaluation results are unavailable for this depot and version.")
+            st.stop()
+        st.metric("Held-out observations", f"{int(_archive_meta.get('heldout_rows', 0)):,}")
+        st.caption(f"Model version: {_archive_version} · Historical data through: {_archive_meta.get('data_through', 'Not recorded')}")
+        st.dataframe(pd.DataFrame([_archive_meta["candidate_metrics"]]), hide_index=True, use_container_width=True)
+        st.info("This model version stores summary evaluation metrics, not individual timestamped predictions and residuals. A row-level historical archive is not available. No other depot's data is substituted.")
+    except Exception as _archive_exc:
+        st.error(f"Archive unavailable for {_archive_target}: {_archive_exc}")
+    st.stop()
+
 # Registered-depot performance uses saved depot-specific evaluation evidence.
 if (st.session_state.get("_optivolt_requested_section") == "⚙️ Model Performance"
         and st.session_state.get("_optivolt_integrated_navigation")
