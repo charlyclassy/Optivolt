@@ -14,8 +14,13 @@ def forecast_reference(payload):
     return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()[:16]
 
 
+def _session():
+    import streamlit as st
+    return st.session_state
+
+
 def last_save_status():
-    return {'storage': 'local disk'}
+    return _session().get('_ov_forecast_save_status', {'storage': 'local disk'})
 
 
 def _path(depot):
@@ -23,41 +28,64 @@ def _path(depot):
     return dep.depot_dir(depot) / 'latest_forecast.json'
 
 
+def _key(depot):
+    # The resolved path includes the organisation and depot scope.
+    return str(_path(depot).resolve())
+
+
 def save(depot, prediction, capacity, model_label, model_version=None):
-    """Persist timestamped predictions; never share results between depots."""
+    import math
+    import tempfile
     series = pd.Series(prediction, dtype=float).sort_index()
-    if series.empty or series.isna().any():
+    if series.empty or not all(math.isfinite(v) for v in series):
         raise ValueError('Cannot save empty or invalid forecast.')
     payload = {
-        'depot': depot,
-        'model': model_label,
+        'depot': depot, 'model': model_label,
         'model_version': str(model_version or 'active'),
         'capacity_kw': float(capacity),
         'generated_at_utc': pd.Timestamp.now(tz='UTC').isoformat(),
         'timestamps': [pd.Timestamp(t).isoformat() for t in series.index],
         'demand_kw': [float(v) for v in series.to_numpy()],
     }
+    state = _session()
+    cache = dict(state.get('_ov_shared_forecasts', {}))
+    cache[_key(depot)] = payload
+    state['_ov_shared_forecasts'] = cache
     path = _path(depot)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix('.tmp')
-    tmp.write_text(json.dumps(payload), encoding='utf-8')
-    os.replace(tmp, path)
+    tmp = None
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=path.parent, delete=False) as handle:
+            tmp = Path(handle.name)
+            json.dump(payload, handle)
+        os.replace(tmp, path)
+        state['_ov_forecast_save_status'] = {'storage': 'local disk and browser session'}
+    except OSError as exc:
+        state['_ov_forecast_save_status'] = {'storage': 'browser session only', 'detail': str(exc)}
+    finally:
+        if tmp is not None:
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
     return payload
 
 
 def load(depot):
-    path = _path(depot)
-    if not path.is_file():
-        return None
+    def valid(payload):
+        return (isinstance(payload, dict) and payload.get('depot') == depot
+                and bool(payload.get('timestamps'))
+                and len(payload['timestamps']) == len(payload.get('demand_kw', [])))
+    cached = _session().get('_ov_shared_forecasts', {}).get(_key(depot))
+    disk = None
     try:
-        payload = json.loads(path.read_text(encoding='utf-8'))
-        if payload.get('depot') != depot:
-            return None
-        if not payload.get('timestamps') or len(payload['timestamps']) != len(payload['demand_kw']):
-            return None
-        return payload
+        candidate = json.loads(_path(depot).read_text(encoding='utf-8'))
+        if valid(candidate):
+            disk = candidate
     except (OSError, ValueError, KeyError, TypeError):
-        return None
+        pass
+    candidates = [p for p in (cached, disk) if valid(p)]
+    return max(candidates, key=lambda p: p.get('generated_at_utc', '')) if candidates else None
 
 
 def render(depot, heading='Latest forecast results'):
