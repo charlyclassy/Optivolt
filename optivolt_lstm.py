@@ -7516,7 +7516,7 @@ elif nav_selection == "🚗 Scenario Analysis":
         '<div style="color:#CBDCF0!important;font-size:14px;">Warning duration is cumulative across the forecast period, not a countdown.</div>'
         '<div style="border-top:1px solid #496786;margin:18px 0 12px;"></div>'
         '<div style="color:#8CE3DA!important;font-weight:700;">Recommended action</div>'
-        f'<div style="color:#FFFFFF!important;margin-top:8px;">{_planning_escape(action)}</div></div>',
+        f'<div style="color:#FFFFFF!important;margin-top:8px;">{_planning_escape(action)}</div></div>'
     )
     _summary_frame(
         '<!doctype html><html><head><meta charset="utf-8"><style>'
