@@ -6211,138 +6211,158 @@ elif nav_selection == "🚗 Scenario Analysis":
 
     if not _model_ready:
         st.warning(f"No usable LSTM baseline for {_planning_depot}. Choose a compatible saved model above or train a model for this depot. Forecast generation must remain disabled until inputs are valid.")
-    st.markdown("### Step 1 — Generate LSTM baseline demand forecast")
-    st.caption("Predict future demand from the saved LSTM and historical depot readings, "
-               "before applying any fleet-growth or charging-management changes. No model retraining occurs.")
-    st.caption("For 7–30 day horizons, Optivolt uses the previous 60 days of depot readings to build a weekday/time-of-day demand profile alongside the saved LSTM.")
-    _time_choices = [f"{hour:02d}:{minute:02d}" for hour in range(24) for minute in (0, 15, 30, 45)]
-    _duration_label = st.radio(
-        "Forecast duration",
-        ["24 hours", "48 hours", "72 hours", "7 days", "14 days", "30 days", "Custom date range"],
-        index=2, horizontal=True, key="planning_duration_choice",
-        help="Choose a quick duration or specify a custom end date and time.",
-    )
-    _date_col1, _time_col1 = st.columns([2, 1])
-    with _date_col1:
-        _start_day = st.date_input("Forecast From — date", value=_default_start.date(), key="planning_from_date")
-    with _time_col1:
-        _start_clock = st.selectbox("From — time", _time_choices,
-            index=_time_choices.index(_default_start.strftime("%H:%M")), key="planning_from_clock")
-    _period_start = pd.Timestamp(f"{_start_day} {_start_clock}")
-    if _duration_label == "Custom date range":
-        _date_col2, _time_col2 = st.columns([2, 1])
-        with _date_col2:
-            _end_day = st.date_input("Forecast To — date", value=_default_end.date(), key="planning_to_date")
-        with _time_col2:
-            _end_clock = st.selectbox("To — time", _time_choices,
-                index=_time_choices.index(_default_end.strftime("%H:%M")), key="planning_to_clock")
-        _period_end = pd.Timestamp(f"{_end_day} {_end_clock}")
-    else:
-        _duration_hours = int(_duration_label.split()[0]) * (24 if "days" in _duration_label else 1)
-        _period_end = _period_start + pd.Timedelta(hours=_duration_hours)
-        st.caption(f"Forecast To: {_period_end:%d %b %Y, %H:%M} (end exclusive)")
+    st.markdown("""<style>
+    .st-key-ov_baseline_config {background:#10294b !important;border:1px solid #315578 !important;border-radius:18px !important;padding:22px !important;}
+    .st-key-ov_baseline_config [data-testid="stMarkdownContainer"] :is(p,h3,span),
+    .st-key-ov_baseline_config [data-testid="stCaptionContainer"] *,
+    .st-key-ov_baseline_config [data-testid="stWidgetLabel"] *,
+    .st-key-ov_baseline_config [data-testid="stRadio"] label * {color:#e5efff !important;-webkit-text-fill-color:#e5efff !important;}
+    .st-key-ov_baseline_config [data-testid="stMarkdownContainer"] h3 {color:#8ce3da !important;-webkit-text-fill-color:#8ce3da !important;}
+    .st-key-ov_baseline_config [data-testid="stMetric"] {background:#1c4068;border-radius:12px;padding:14px;}
+    .st-key-ov_baseline_config [data-testid="stMetricLabel"] * {color:#cbdcf0 !important;-webkit-text-fill-color:#cbdcf0 !important;}
+    .st-key-ov_baseline_config [data-testid="stMetricValue"] * {color:#8ce3da !important;-webkit-text-fill-color:#8ce3da !important;}
+    .st-key-ov_baseline_config input,.st-key-ov_baseline_config [data-baseweb="select"] * {color:#17365d !important;-webkit-text-fill-color:#17365d !important;}
+    .st-key-ov_baseline_config [data-testid="stAlert"] [data-testid="stMarkdownContainer"] * {color:#17365d !important;-webkit-text-fill-color:#17365d !important;}
+    .st-key-ov_baseline_config button[kind="primary"] * {color:white !important;-webkit-text-fill-color:white !important;}
+    </style>""", unsafe_allow_html=True)
+    with st.container(key="ov_baseline_config"):
+        st.markdown("### Step 1 — LSTM Baseline Demand Forecast")
+        st.caption("Generate an electricity demand forecast before applying fleet growth and charging-management scenarios. No model retraining occurs.")
+        _time_choices = [f"{hour:02d}:{minute:02d}" for hour in range(24) for minute in (0, 15, 30, 45)]
+        _duration_label = st.radio(
+            "Forecast duration",
+            ["24 hours", "48 hours", "72 hours", "7 days", "14 days", "30 days", "Custom date range"],
+            index=2, horizontal=True, key="planning_duration_choice",
+            help="Choose a quick duration or specify a custom end date and time.",
+        )
+        _date_col1, _time_col1 = st.columns([2, 1])
+        with _date_col1:
+            _start_day = st.date_input("Forecast From — date", value=_default_start.date(), key="planning_from_date")
+        with _time_col1:
+            _start_clock = st.selectbox("From — time", _time_choices,
+                index=_time_choices.index(_default_start.strftime("%H:%M")), key="planning_from_clock")
+        _period_start = pd.Timestamp(f"{_start_day} {_start_clock}")
+        if _duration_label == "Custom date range":
+            _date_col2, _time_col2 = st.columns([2, 1])
+            with _date_col2:
+                _end_day = st.date_input("Forecast To — date", value=_default_end.date(), key="planning_to_date")
+            with _time_col2:
+                _end_clock = st.selectbox("To — time", _time_choices,
+                    index=_time_choices.index(_default_end.strftime("%H:%M")), key="planning_to_clock")
+            _period_end = pd.Timestamp(f"{_end_day} {_end_clock}")
+        else:
+            _duration_hours = int(_duration_label.split()[0]) * (24 if "days" in _duration_label else 1)
+            _period_end = _period_start + pd.Timedelta(hours=_duration_hours)
 
-    _steps = int((_period_end - _period_start) / pd.Timedelta(minutes=SAMPLING_MINUTES))
-    if _steps < 1 or _steps > 2880:
-        st.error("Choose a forecast period greater than zero and no longer than 30 days.")
-        st.stop()
-    _requested_times = pd.date_range(_period_start, periods=_steps, freq=f"{SAMPLING_MINUTES}min")
-    st.caption(f"{_steps} readings at 15-minute intervals · {_steps / STEPS_PER_HOUR:g} hours")
 
-    planning_threshold = float(st.session_state["grid_limit"])
-    warning_threshold = float(st.session_state["warn_threshold"])
-    _saved_valid = False
-    if _planning_payload:
-        try:
-            _candidate_times = pd.DatetimeIndex(pd.to_datetime(_planning_payload["timestamps"]))
-            _candidate_values = np.asarray(_planning_payload["demand_kw"], dtype=float)
-            _saved_valid = (len(_candidate_values) == len(_requested_times)
-                and bool(np.all(np.isfinite(_candidate_values)))
-                and _candidate_times.equals(_requested_times))
-        except (KeyError, ValueError, TypeError):
-            _saved_valid = False
+        _steps = int((_period_end - _period_start) / pd.Timedelta(minutes=SAMPLING_MINUTES))
+        if _steps < 1 or _steps > 2880:
+            st.error("Choose a forecast period greater than zero and no longer than 30 days.")
+            st.stop()
+        _requested_times = pd.date_range(_period_start, periods=_steps, freq=f"{SAMPLING_MINUTES}min")
+        _metric_cols = st.columns(3)
+        for _metric_col, _metric_label, _metric_value in zip(_metric_cols,
+                ("Forecast horizon", "Forecast intervals", "Interval resolution"),
+                (f"{_steps / STEPS_PER_HOUR:g} hours", f"{_steps:,}", f"{SAMPLING_MINUTES} min")):
+            with _metric_col:
+                st.metric(_metric_label, _metric_value)
+        st.caption(f"Forecast ends: {_period_end:%d %b %Y, %H:%M} (end exclusive)")
 
-    _planning_cache = st.session_state.setdefault("planning_generated_baselines", {})
-    _planning_history_hash = hashlib.sha256(
-        pd.util.hash_pandas_object(_source_history, index=True).values.tobytes()
-    ).hexdigest()[:16]
-    _planning_model_source = _borrowed_from or _planning_depot
-    _planning_model_file = MODEL_DIR / f"{_model_slug(_planning_model_source)}.keras"
-    _planning_model_stamp = (
-        (_planning_model_file.stat().st_size, _planning_model_file.stat().st_mtime_ns)
-        if _planning_model_file.exists() else id(_planning_model)
-    )
-    _planning_key = (_planning_depot, _planning_model_source, _planning_model_stamp,
-                     _planning_history_hash, _period_start.isoformat(), _period_end.isoformat())
-    if st.button("Generate LSTM baseline demand forecast", type="primary", key="planning_generate_baseline", disabled=not _model_ready):
-        try:
-            # Prefer a matching weekday, but do not require a complete calendar
-            # day: the LSTM needs 96 *consecutive* 15-minute observations.
-            _hist = history_series.sort_index().dropna()
-            _hist = _hist[~_hist.index.duplicated(keep="last")]
-            _target_weekday = (_period_start - pd.Timedelta(days=1)).weekday()
-            _eligible = []
-            _interval = pd.Timedelta(minutes=SAMPLING_MINUTES)
-            for _end_pos in range(LSTM_LOOKBACK - 1, len(_hist)):
-                _window = _hist.iloc[_end_pos - LSTM_LOOKBACK + 1:_end_pos + 1]
-                _deltas = _window.index[1:] - _window.index[:-1]
-                if bool(np.all(_deltas == _interval)) and bool(np.isfinite(_window.to_numpy(dtype=float)).all()):
-                    _eligible.append(_window)
-            if not _eligible:
-                raise ValueError(
-                    "No 96 consecutive valid 15-minute historical readings are available "
-                    "to initialise the saved LSTM. Check depot demand data and timestamps."
-                )
-            # Prioritise a complete window ending on the target weekday,
-            # otherwise use the most recent valid 24-hour window.
-            _weekday_matches = [w for w in _eligible if w.index[-1].weekday() == _target_weekday]
-            _reference_day = (_weekday_matches or _eligible)[-1]
-            _seed_times = pd.date_range(end=_period_start - _interval,
-                periods=LSTM_LOOKBACK, freq=f"{SAMPLING_MINUTES}min")
-            _seed = pd.Series(_reference_day.to_numpy(dtype=float), index=_seed_times)
-            _model = _planning_model
-            _scalers = _planning_scalers
-            with st.spinner("Running the saved LSTM over the selected forecast period..."):
-                # Round up to full hours, then trim to the requested 15-minute end.
-                _, _values = (_forecast_with_60_day_context(
-                    _model, _source_history, _scalers, int(np.ceil(_steps / STEPS_PER_HOUR)),
-                    target_start=_period_start) if _steps > 288 else
-                    _recursive_forecast(_model, _seed, _scalers, int(np.ceil(_steps / STEPS_PER_HOUR))))
-            _planning_cache[_planning_key] = np.asarray(_values[:_steps], dtype=float)
-            st.success(f"LSTM demand forecast generated for {_period_start:%d %b %Y %H:%M}–{_period_end:%d %b %Y %H:%M}.")
-        except Exception as exc:
-            st.error(f"Could not generate the LSTM baseline: {exc}")
+        planning_threshold = float(st.session_state["grid_limit"])
+        warning_threshold = float(st.session_state["warn_threshold"])
+        _saved_valid = False
+        if _planning_payload:
+            try:
+                _candidate_times = pd.DatetimeIndex(pd.to_datetime(_planning_payload["timestamps"]))
+                _candidate_values = np.asarray(_planning_payload["demand_kw"], dtype=float)
+                _saved_valid = (len(_candidate_values) == len(_requested_times)
+                    and bool(np.all(np.isfinite(_candidate_values)))
+                    and _candidate_times.equals(_requested_times))
+            except (KeyError, ValueError, TypeError):
+                _saved_valid = False
 
-    _has_model_baseline = False
-    if _planning_key in _planning_cache and len(_planning_cache[_planning_key]) == _steps:
-        _has_model_baseline = True
-        scenario_time_index = _requested_times
-        base_forecast = np.asarray(_planning_cache[_planning_key], dtype=float)
+        _planning_cache = st.session_state.setdefault("planning_generated_baselines", {})
+        _planning_history_hash = hashlib.sha256(
+            pd.util.hash_pandas_object(_source_history, index=True).values.tobytes()
+        ).hexdigest()[:16]
+        _planning_model_source = _borrowed_from or _planning_depot
+        _planning_model_file = MODEL_DIR / f"{_model_slug(_planning_model_source)}.keras"
+        _planning_model_stamp = (
+            (_planning_model_file.stat().st_size, _planning_model_file.stat().st_mtime_ns)
+            if _planning_model_file.exists() else id(_planning_model)
+        )
+        _planning_key = (_planning_depot, _planning_model_source, _planning_model_stamp,
+                         _planning_history_hash, _period_start.isoformat(), _period_end.isoformat())
+        if st.button("Generate LSTM baseline demand forecast", type="primary", key="planning_generate_baseline", disabled=not _model_ready):
+            try:
+                # Prefer a matching weekday, but do not require a complete calendar
+                # day: the LSTM needs 96 *consecutive* 15-minute observations.
+                _hist = history_series.sort_index().dropna()
+                _hist = _hist[~_hist.index.duplicated(keep="last")]
+                _target_weekday = (_period_start - pd.Timedelta(days=1)).weekday()
+                _eligible = []
+                _interval = pd.Timedelta(minutes=SAMPLING_MINUTES)
+                for _end_pos in range(LSTM_LOOKBACK - 1, len(_hist)):
+                    _window = _hist.iloc[_end_pos - LSTM_LOOKBACK + 1:_end_pos + 1]
+                    _deltas = _window.index[1:] - _window.index[:-1]
+                    if bool(np.all(_deltas == _interval)) and bool(np.isfinite(_window.to_numpy(dtype=float)).all()):
+                        _eligible.append(_window)
+                if not _eligible:
+                    raise ValueError(
+                        "No 96 consecutive valid 15-minute historical readings are available "
+                        "to initialise the saved LSTM. Check depot demand data and timestamps."
+                    )
+                # Prioritise a complete window ending on the target weekday,
+                # otherwise use the most recent valid 24-hour window.
+                _weekday_matches = [w for w in _eligible if w.index[-1].weekday() == _target_weekday]
+                _reference_day = (_weekday_matches or _eligible)[-1]
+                _seed_times = pd.date_range(end=_period_start - _interval,
+                    periods=LSTM_LOOKBACK, freq=f"{SAMPLING_MINUTES}min")
+                _seed = pd.Series(_reference_day.to_numpy(dtype=float), index=_seed_times)
+                _model = _planning_model
+                _scalers = _planning_scalers
+                with st.spinner("Running the saved LSTM over the selected forecast period..."):
+                    # Round up to full hours, then trim to the requested 15-minute end.
+                    _, _values = (_forecast_with_60_day_context(
+                        _model, _source_history, _scalers, int(np.ceil(_steps / STEPS_PER_HOUR)),
+                        target_start=_period_start) if _steps > 288 else
+                        _recursive_forecast(_model, _seed, _scalers, int(np.ceil(_steps / STEPS_PER_HOUR))))
+                _planning_cache[_planning_key] = np.asarray(_values[:_steps], dtype=float)
+                st.success(f"LSTM demand forecast generated for {_period_start:%d %b %Y %H:%M}–{_period_end:%d %b %Y %H:%M}.")
+            except Exception as exc:
+                st.error(f"Could not generate the LSTM baseline: {exc}")
 
-    elif (_saved_valid and _borrowed_from is None and _model_ready
-          and str(_planning_payload.get("depot", _planning_depot)) == str(_planning_depot)
-          and str(_planning_payload.get("source_model_depot", _planning_depot)) == str(_planning_depot)):
-        # A forecast saved using this depot's own model must never be silently
-        # relabelled as a forecast from a borrowed model.
-        _has_model_baseline = True
-        scenario_time_index = _requested_times
-        base_forecast = _candidate_values
-        st.success(f"Using the saved Demand Prediction forecast for {_planning_depot} and the selected dates.")
-    else:
-        # Planning controls remain visible before inference. This is a historical
-        # pattern reference, explicitly NOT an LSTM-generated forecast.
-        _history_reference = history_series.sort_index().dropna()
-        _reference = pd.Series(_history_reference.to_numpy(dtype=float), index=_history_reference.index)
-        _weekday_hour = _reference.groupby([_reference.index.weekday,
-            _reference.index.hour, _reference.index.minute]).median()
-        _overall = float(_reference.median())
-        base_forecast = np.asarray([
-            float(_weekday_hour.get((t.weekday(), t.hour, t.minute), _overall))
-            for t in _requested_times], dtype=float)
-        scenario_time_index = _requested_times
-        st.info("Baseline not yet generated for these dates. A historical-pattern reference is available "
-                "for context only; it is not an LSTM prediction. Generate the LSTM baseline above "
-                "before assessing planning changes.")
+        _has_model_baseline = False
+        if _planning_key in _planning_cache and len(_planning_cache[_planning_key]) == _steps:
+            _has_model_baseline = True
+            scenario_time_index = _requested_times
+            base_forecast = np.asarray(_planning_cache[_planning_key], dtype=float)
+
+        elif (_saved_valid and _borrowed_from is None and _model_ready
+              and str(_planning_payload.get("depot", _planning_depot)) == str(_planning_depot)
+              and str(_planning_payload.get("source_model_depot", _planning_depot)) == str(_planning_depot)):
+            # A forecast saved using this depot's own model must never be silently
+            # relabelled as a forecast from a borrowed model.
+            _has_model_baseline = True
+            scenario_time_index = _requested_times
+            base_forecast = _candidate_values
+            st.success(f"Using the saved Demand Prediction forecast for {_planning_depot} and the selected dates.")
+        else:
+            # Planning controls remain visible before inference. This is a historical
+            # pattern reference, explicitly NOT an LSTM-generated forecast.
+            _history_reference = history_series.sort_index().dropna()
+            _reference = pd.Series(_history_reference.to_numpy(dtype=float), index=_history_reference.index)
+            _weekday_hour = _reference.groupby([_reference.index.weekday,
+                _reference.index.hour, _reference.index.minute]).median()
+            _overall = float(_reference.median())
+            base_forecast = np.asarray([
+                float(_weekday_hour.get((t.weekday(), t.hour, t.minute), _overall))
+                for t in _requested_times], dtype=float)
+            scenario_time_index = _requested_times
+            st.warning("Awaiting baseline forecast — generate the LSTM baseline before assessing planning changes. "
+                       "The historical-pattern reference is for context only, not an LSTM prediction.")
+        if _has_model_baseline:
+            st.success(f"Baseline ready · {_steps:,} forecast intervals · {_planning_depot}")
 
     # ------------------------------------------------------------
     # Wide-range scenario presets
@@ -7378,6 +7398,7 @@ elif nav_selection == "🚗 Scenario Analysis":
 
     with st.expander("Detailed Forecast Comparison & Methodology", expanded=False):
         st.markdown("**How planning-based forecasting works**")
+        st.caption("For 7–30 day horizons generated on this page, Optivolt uses the previous 60 days of depot readings to build a weekday/time-of-day demand profile alongside the saved LSTM.")
         st.write(
             "The LSTM baseline demand forecast is used to assess the effect of selected "
             "charging and depot operating conditions. Adjust the inputs to compare peak demand, "
