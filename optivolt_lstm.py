@@ -7607,16 +7607,9 @@ elif nav_selection == "⚙️ Model Performance":
 
     # Only display results derived from the selected depot's active pipeline.
     _performance_depot = st.session_state.get("current_depot", "")
-    _optivolt_info_cards([
-        ("SELECTED DEPOT", _performance_depot or "Not selected"),
-        ("EVALUATION DATA", f"{_performance_depot} readings only"),
-        ("GRID CAPACITY", f"{float(st.session_state['grid_limit']):,.1f} kW"),
-        ("MODEL COMPARISON", "Four models · opt-in training"),
-    ])
-    st.caption("Evidence is depot-specific. A model trained elsewhere is not evidence of this depot's accuracy until evaluated on its own held-out readings.")
-    _optivolt_result_card("How to read model performance",
-        "Lower MAE and RMSE mean smaller demand prediction errors. Breach recall measures how many real grid-capacity breaches were detected. A good average error does not guarantee safe breach detection.",
-        "Compare models on the same held-out depot readings. Investigate missed breaches before using forecasts for operational decisions.")
+    st.caption(f"Grid capacity: {float(st.session_state['grid_limit']):,.1f} kW · Evidence is depot-specific.")
+    with st.expander("How to interpret evaluation metrics", expanded=False):
+        st.write("Lower MAE and RMSE mean smaller prediction errors. Breach recall measures the proportion of actual capacity breaches detected. Compare models on the same held-out readings; low average error does not guarantee breach detection.")
     _available_metrics = ["MAE (kW)", "RMSE (kW)", "R²", "Breach recall (%)",
                           "False alarm ratio (%)", "Breach precision (%)", "F1-score (%)",
                           "Balanced accuracy (%)", "Specificity (%)", "Mean bias error (kW)"]
@@ -7673,17 +7666,28 @@ elif nav_selection == "⚙️ Model Performance":
             _assessment = ("Lower MAE and RMSE than the previous-day baseline."
                            if _pm['MAE (kW)'] < _bm['MAE (kW)'] and _pm['RMSE (kW)'] < _bm['RMSE (kW)']
                            else "Review the comparison table for relative model performance.")
-            _tiles = [("Average prediction error", f"{_pm['MAE (kW)']:.2f} kW"),
-                      ("Held-out observations", f"{int(_valid.sum()):,}"),
-                      ("R² score", f"{_pm['R²']:.3f}"), ("MAE reduction vs baseline", _reduction_text)]
-            _tile_html = ''.join(f'<div class="tile"><small>{k}</small><strong>{v}</strong></div>' for k,v in _tiles)
+            _rmse_reduction = (100 * (1 - _pm['RMSE (kW)'] / _bm['RMSE (kW)']) if _bm['RMSE (kW)'] > 0 else float('nan'))
+            _recall_value = _pm['Breach recall (%)']
+            def _performance_reduction_note(value):
+                if not np.isfinite(value):
+                    return "Baseline reduction unavailable"
+                return f"{abs(value):.1f}% {'lower' if value >= 0 else 'higher'} than baseline"
+            _tiles = [
+                ("Mean absolute error", f"{_pm['MAE (kW)']:.2f} kW", _performance_reduction_note(_reduction)),
+                ("Root mean squared error", f"{_pm['RMSE (kW)']:.2f} kW", _performance_reduction_note(_rmse_reduction)),
+                ("Within ±3 kW", f"{100 * np.mean(np.abs(_a - _l) <= 3):.1f}%", "Descriptive error tolerance"),
+                ("Breach recall", f"{_recall_value:.1f}%" if pd.notna(_recall_value) else "N/A", "Share of observed capacity breaches detected"),
+                ("Evaluation coverage", f"{int(_valid.sum()):,}", "Paired held-out readings"),
+                ("Grid capacity", f"{float(st.session_state['grid_limit']):.1f} kW", "Current breach evaluation threshold"),
+            ]
+            _tile_html = ''.join(f'<div class="tile"><small>{_perf_escape(k)}</small><strong>{_perf_escape(v)}</strong><span>{_perf_escape(n)}</span></div>' for k,v,n in _tiles)
             _performance_frame('<!doctype html><html><head><meta charset="utf-8"><style>'
-                'body{margin:0;font:16px Arial,sans-serif;color:#fff}section{background:#17365a;border-radius:16px;padding:20px}'
-                'h2{margin:0 0 8px;font-size:23px}p{margin:10px 0;line-height:1.45} .grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}'
-                '.tile{background:#20466d;border-radius:10px;padding:12px}small{color:#d3e2f4;display:block}strong{display:block;font-size:24px;margin-top:6px}'
-                '</style></head><body><section><h2>' + _perf_escape(str(_performance_depot)) + ' — Model Performance Summary</h2>'
+                '*{box-sizing:border-box}body{margin:0;font:16px Arial,sans-serif;color:#fff}section{background:#17365a;border-radius:16px;padding:18px}'
+                'h2{margin:0 0 8px;font-size:23px}p{margin:10px 0;line-height:1.4}.grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}'
+                '.tile{background:#20466d;border-radius:10px;padding:13px;border-top:3px solid #42ced1}small,span{color:#d3e2f4;display:block;font-size:13px}strong{display:block;font-size:25px;margin:7px 0} @media(max-width:650px){.grid{grid-template-columns:repeat(2,minmax(0,1fr))}}'
+                '</style></head><body><section><h2>' + _perf_escape(str(_performance_depot)) + ' — Model Performance Dashboard</h2>'
                 '<p style="color:#c9dcef">Original saved model · historical held-out evaluation</p><div class="grid">' + _tile_html + '</div>'
-                '<p style="color:#91e5da">' + _assessment + '</p></section></body></html>', height=310, scrolling=True)
+                '<p style="color:#91e5da">' + _perf_escape(_assessment) + '</p><p style="font-size:13px;color:#d3e2f4">Not validation of multi-step or hybrid forecasts. Average error alone does not establish breach detection reliability.</p></section></body></html>', height=490, scrolling=True)
             # The duplicate two-model score table and the coloured review/retrain
             # banner are intentionally omitted from the presentation view.
             # Scores remain computed above for traceability and are shown in the
@@ -8114,13 +8118,7 @@ elif nav_selection == "⚙️ Model Performance":
     _legacy_start = y_test.index.min().strftime("%d %b %Y %H:%M") if len(y_test) else "Not recorded"
     _legacy_end = y_test.index.max().strftime("%d %b %Y %H:%M") if len(y_test) else "Not recorded"
     st.markdown("### Original saved LSTM evaluation")
-    st.info(
-        f"**Previously saved model results for {st.session_state['current_depot']}** — "
-        f"held-out evaluation **{_legacy_start} to {_legacy_end}** "
-        f"({len(y_test):,} readings). These numbers are from the original saved pipeline. "
-        "They remain visible while a new four-model experiment trains; they are **not live training results**. "
-        "New experiments are separate from this saved-model evaluation."
-    )
+    st.caption("Saved historical evaluation; optional training experiments are separate and do not replace these results.")
     with st.expander("Model health, traceability & uncertainty", expanded=False):
         st.subheader("Model Health & Traceability")
         st.markdown(
@@ -8186,7 +8184,9 @@ elif nav_selection == "⚙️ Model Performance":
     from html import escape as _perf_escape
     def _perf_pct(value):
         return f"{value:.1f}%" if np.isfinite(value) else "N/A"
+    within_1_value = _perf_pct(_within_1_pct)
     within_3_value = _perf_pct(_within_3_pct)
+    above_3_value = _perf_pct(_above_3_pct)
     mae_improvement = (
         100.0
         * (model_meta["metrics_baseline"]["mae"] - model_meta["metrics_xgb"]["mae"])
@@ -8236,6 +8236,7 @@ elif nav_selection == "⚙️ Model Performance":
     </style>
     <section class="opv-validation">
     <h3>Model Performance &amp; Validation Summary</h3>
+    <p>{_perf_escape(str(_performance_depot))} · {_perf_escape(_legacy_start)} to {_perf_escape(_legacy_end)} · {len(y_test):,} held-out readings · Grid capacity: {float(st.session_state["grid_limit"]):,.1f} kW</p>
     <h4>Historical prediction error tolerance</h4>
     <div class="opv-mini-grid">{_perf_cards}</div>
     <p>The bands overlap: within ±1 kW is included in within ±3 kW. These are descriptive error bands, not operational acceptance thresholds or error-free prediction rates.</p>
@@ -8697,7 +8698,7 @@ elif nav_selection == "⚙️ Model Performance":
         _optivolt_plotly_chart(fig_hist_zoom, use_container_width=True)
 
     # New experiments are optional and never displace the original historical evidence.
-    with st.expander("Advanced Training & Model Comparison", expanded=False):
+    with st.expander("Optional research experiments (separate from saved-model evaluation)", expanded=False):
         # Depot-specific four-model experiment: opt-in only, with persistent results.
         st.markdown(f"""<div class="ov-depot-navy"><h3>Four-model evidence · {_html_escape(str(_performance_depot))}</h3>
             <div class="ov-muted">Compare models using this depot's own chronological held-out readings.
