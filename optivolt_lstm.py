@@ -3752,6 +3752,55 @@ if not st.session_state.get("user") or not st.session_state.get("authenticated")
     st.error("Sign in through the main Optivolt workspace.")
     st.stop()
 
+# Registered-depot performance uses saved depot-specific evaluation evidence.
+if (st.session_state.get("_optivolt_requested_section") == "⚙️ Model Performance"
+        and st.session_state.get("_optivolt_integrated_navigation")
+        and st.session_state["current_depot"] not in REAL_DEPOTS):
+    import depot_updates as _perf_dep
+    import json as _perf_json
+    _target = st.session_state["current_depot"]
+    st.title(f"Model Performance · {_target}")
+    if _target not in _perf_dep.visible_depots():
+        st.warning("The selected depot is not available. Review Depot Setup.")
+        st.stop()
+    try:
+        _record = _perf_dep.registry().get(_target, {})
+        _active = _record.get("active", "Not activated")
+        _versions = _perf_dep.available_versions(_target)
+        _cap, _warn = _perf_dep.configured_thresholds(_target)
+        st.caption(f"Selected depot: {_target} · Active model: {_active} · Current planning threshold: {_cap:g} kW")
+        if not _versions:
+            st.info("No saved depot-specific training evaluation is available. Train and evaluate a model in Depot Setup. No other depot's results are substituted.")
+            st.stop()
+        _version = st.selectbox("Saved evaluation version", _versions,
+            index=_versions.index(_active) if _active in _versions else 0,
+            key=f"registered_performance_version_{_target}")
+        _meta_path = _perf_dep.depot_dir(_target) / "versions" / _version / "metadata.json"
+        if not _meta_path.is_file():
+            st.info("No saved held-out evaluation metadata is available for this model version.")
+            st.stop()
+        _meta = _perf_json.loads(_meta_path.read_text(encoding="utf-8"))
+        if _meta.get("depot") != _target or not _meta.get("candidate_metrics"):
+            st.warning("Verified evaluation results for this depot and version are unavailable.")
+            st.stop()
+        _rows = [{"Model": f"LSTM {_version}", **_meta["candidate_metrics"]}]
+        for _label, _key in [("Previous active model", "previous_active_metrics"),
+                             ("Previous-day baseline", "previous_day_baseline_metrics")]:
+            if _meta.get(_key):
+                _rows.append({"Model": _label, **_meta[_key]})
+        _results = pd.DataFrame(_rows)
+        st.markdown("### Saved held-out evaluation results")
+        st.caption("Recorded at training time; changing the current capacity does not recalculate these saved breach metrics. No retraining occurs on this page.")
+        st.dataframe(_results, hide_index=True, use_container_width=True)
+        for _metric in ("MAE (kW)", "RMSE (kW)", "R²", "Breach recall (%)", "False alarm ratio (%)"):
+            if _metric in _results and _results[_metric].notna().any():
+                st.markdown(f"**{_metric}**")
+                st.bar_chart(_results.set_index("Model")[_metric].dropna())
+        st.caption("These are saved one-step evaluation results, not validated multi-day forecasts. Baseline coverage may differ; see observation counts. Peak-demand MAE and training duration are not recorded in this metadata.")
+    except Exception as _exc:
+        st.error(f"Model Performance unavailable for {_target}: {_exc}")
+    st.stop()
+
 with st.sidebar:
     st.markdown(
         f"""
@@ -3778,54 +3827,6 @@ with st.sidebar:
     # Built-in project depots are protected; uploaded depots are appended.
     uploaded_registry = st.session_state.get("uploaded_depots_registry", {})
     _planning_registered = False
-    # Registered-depot performance uses saved depot-specific evaluation evidence.
-    if (st.session_state.get("_optivolt_requested_section") == "⚙️ Model Performance"
-            and st.session_state.get("_optivolt_integrated_navigation")
-            and st.session_state["current_depot"] not in REAL_DEPOTS):
-        import depot_updates as _perf_dep
-        import json as _perf_json
-        _target = st.session_state["current_depot"]
-        st.title(f"Model Performance · {_target}")
-        if _target not in _perf_dep.visible_depots():
-            st.warning("The selected depot is not available. Review Depot Setup.")
-            st.stop()
-        try:
-            _record = _perf_dep.registry().get(_target, {})
-            _active = _record.get("active", "Not activated")
-            _versions = _perf_dep.available_versions(_target)
-            _cap, _warn = _perf_dep.configured_thresholds(_target)
-            st.caption(f"Selected depot: {_target} · Active model: {_active} · Current planning threshold: {_cap:g} kW")
-            if not _versions:
-                st.info("No saved depot-specific training evaluation is available. Train and evaluate a model in Depot Setup. No other depot's results are substituted.")
-                st.stop()
-            _version = st.selectbox("Saved evaluation version", _versions,
-                index=_versions.index(_active) if _active in _versions else 0,
-                key=f"registered_performance_version_{_target}")
-            _meta_path = _perf_dep.depot_dir(_target) / "versions" / _version / "metadata.json"
-            if not _meta_path.is_file():
-                st.info("No saved held-out evaluation metadata is available for this model version.")
-                st.stop()
-            _meta = _perf_json.loads(_meta_path.read_text(encoding="utf-8"))
-            if _meta.get("depot") != _target or not _meta.get("candidate_metrics"):
-                st.warning("Verified evaluation results for this depot and version are unavailable.")
-                st.stop()
-            _rows = [{"Model": f"LSTM {_version}", **_meta["candidate_metrics"]}]
-            for _label, _key in [("Previous active model", "previous_active_metrics"),
-                                 ("Previous-day baseline", "previous_day_baseline_metrics")]:
-                if _meta.get(_key):
-                    _rows.append({"Model": _label, **_meta[_key]})
-            _results = pd.DataFrame(_rows)
-            st.markdown("### Saved held-out evaluation results")
-            st.caption("Recorded at training time; changing the current capacity does not recalculate these saved breach metrics. No retraining occurs on this page.")
-            st.dataframe(_results, hide_index=True, use_container_width=True)
-            for _metric in ("MAE (kW)", "RMSE (kW)", "R²", "Breach recall (%)", "False alarm ratio (%)"):
-                if _metric in _results and _results[_metric].notna().any():
-                    st.markdown(f"**{_metric}**")
-                    st.bar_chart(_results.set_index("Model")[_metric].dropna())
-            st.caption("These are saved one-step evaluation results, not validated multi-day forecasts. Baseline coverage may differ; see observation counts. Peak-demand MAE and training duration are not recorded in this metadata.")
-        except Exception as _exc:
-            st.error(f"Model Performance unavailable for {_target}: {_exc}")
-        st.stop()
     if (st.session_state.get("_optivolt_requested_section") == "🚗 Scenario Analysis"
             and st.session_state.get("_optivolt_integrated_navigation")
             and st.session_state["current_depot"] not in REAL_DEPOTS):
@@ -4011,7 +4012,7 @@ try:
                     if active_uploaded_df is None or active_uploaded_df.empty:
                         st.warning("This depot has no saved readings. Upload data before planning.")
                         st.stop()
-                    _observations = (_planning_dep.observations(_depot).set_index("timestamp")["demand_kw"].sort_index()
+                    _observations = (_planning_dep._regular(_planning_dep.observations(_depot))
                                      if _planning_registered else _standardise_input(active_uploaded_df)["Demand_kW"].sort_index().dropna())
                     _observations = _observations[~_observations.index.duplicated(keep="last")]
                     _cap = float(st.session_state["grid_limit"])
@@ -4063,7 +4064,7 @@ try:
                     _valid_seed = len(_observations) >= LSTM_LOOKBACK and bool(np.all(
                         np.diff(_observations.index[-LSTM_LOOKBACK:].asi8) == _interval.value))
                     if not _valid_seed:
-                        st.info("A forecast requires 96 consecutive valid 15-minute readings at the end of the uploaded history.")
+                        st.warning("The latest 24-hour input window is incomplete after 15-minute alignment. Upload valid consecutive readings covering the latest 24 hours in Depot Setup, then return here. Missing demand is not filled.")
                     if not _sources and not _native:
                         st.info("No compatible saved source-model artifacts are currently available.")
                     # Optional transfer evaluation: uses this depot's observed targets,
@@ -4156,7 +4157,7 @@ try:
                     if (_result and _result["depot"] == _depot and _result["source"] == _source
                             and _result["hours"] == _hours
                             and _result.get("source_artifacts") is not None
-                            and _result.get("source_artifacts") == _saved_lstm_artifact_signature(_source)
+                            and _result.get("source_artifacts") == (_planning_dep.model_revision(_depot) if _native else _saved_lstm_artifact_signature(_source))
                             and _result["history_end"] == str(_observations.index.max())
                             and _result.get("history_fingerprint") == hashlib.sha256(
                                 pd.util.hash_pandas_object(_observations, index=True).values.tobytes()
@@ -4203,7 +4204,7 @@ try:
                         st.caption(f"Model assigned to {_depot}. These are scenario estimates, not validated model-performance results." if _native else f"Transfer model: {_source} → {_depot}. These are scenario estimates, not validated {_depot} model-performance results. "
                                    "Validate the borrowed model on this depot before operational decisions.")
                     else:
-                        st.info("Select a source model and generate a forecast to view the growth scenario.")
+                        st.info("Generate a baseline forecast to view the growth scenario." if _native else "Select a source model and generate a forecast to view the growth scenario.")
                     st.stop()
                 if nav_selection == "⚙️ Model Performance":
                     _depot = st.session_state["current_depot"]
