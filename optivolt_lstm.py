@@ -7504,11 +7504,12 @@ elif nav_selection == "🚗 Scenario Analysis":
         f'<div style="color:{colour}!important;font-size:26px;font-weight:800;margin-top:5px;">{_planning_escape(value)}</div></div>'
         for label, value, colour in summary_metrics
     )
-    st.markdown(
-        '<div style="background:#10294B;border-radius:18px;padding:24px;margin:16px 0;color:#FFFFFF!important;">'
+    from streamlit.components.v1 import html as _summary_frame
+    _summary_html = (
+        '<div style="background:#10294B;border-radius:18px;padding:24px;margin:0;color:#FFFFFF!important;">'
         '<div style="color:#FFFFFF!important;font-size:24px;font-weight:800;">Planning Results Summary</div>'
         f'<div style="color:{accent}!important;font-weight:700;margin:10px 0 16px;">{_planning_escape(status)}</div>'
-        '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px;">' + summary_tiles + '</div>'
+        '<div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;">' + summary_tiles + '</div>'
         '<div style="border-top:1px solid #496786;margin:18px 0 12px;"></div>'
         '<div style="color:#FFFFFF!important;font-weight:700;">Overall conclusion</div>'
         f'<div style="color:#FFFFFF!important;margin:8px 0;">{_planning_escape(conclusion)}</div>'
@@ -7516,8 +7517,15 @@ elif nav_selection == "🚗 Scenario Analysis":
         '<div style="border-top:1px solid #496786;margin:18px 0 12px;"></div>'
         '<div style="color:#8CE3DA!important;font-weight:700;">Recommended action</div>'
         f'<div style="color:#FFFFFF!important;margin-top:8px;">{_planning_escape(action)}</div></div>',
-        unsafe_allow_html=True,
     )
+    _summary_frame(
+        '<!doctype html><html><head><meta charset="utf-8"><style>'
+        'html,body{margin:0;padding:0;background:transparent;font-family:Arial,sans-serif;line-height:1.5;}'
+        '*{box-sizing:border-box;} @media(max-width:480px){div[style*="grid-template-columns"]{grid-template-columns:1fr!important;}}'
+        '</style></head><body>' + _summary_html + '</body></html>',
+        height=850 if len(action) > 400 else 720, scrolling=True,
+    )
+
 
 elif nav_selection == "⚙️ Model Performance":
     _depot_workspace_navy_style()
