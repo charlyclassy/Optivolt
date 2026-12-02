@@ -7252,26 +7252,26 @@ elif nav_selection == "🚗 Scenario Analysis":
     # Timing and operational interpretation
     # ------------------------------------------------------------
     st.markdown("#### Risk Assessment — Warning and Breach Timing")
-    st.caption(f"Warning level: {warning_threshold:.1f} kW · Grid capacity: {planning_threshold:.1f} kW. Times refer to the selected forecast window.")
+    st.caption(f"Warning level: {warning_threshold:.1f} kW · Grid capacity: {planning_threshold:.1f} kW. Times refer to the selected forecast window. Durations are cumulative, not countdowns; warning duration includes any breach intervals.")
 
     timing_rows = [
         (
-            "First warning",
+            "First predicted warning",
             base_first_warning.strftime("%d %b %Y %H:%M") if base_first_warning is not None else "No warning projected",
             scenario_first_warning.strftime("%d %b %Y %H:%M") if scenario_first_warning is not None else "No warning projected",
         ),
         (
-            "First breach",
+            "First predicted breach",
             base_first_breach.strftime("%d %b %Y %H:%M") if base_first_breach is not None else "No breach projected",
             scenario_first_breach.strftime("%d %b %Y %H:%M") if scenario_first_breach is not None else "No breach projected",
         ),
     ]
 
     timing_rows.extend([
-        ("Total warning exposure",
-         f"{base_warning_minutes} min", f"{scenario_warning_minutes} min"),
-        ("Total breach exposure",
-         f"{base_breach_minutes} min", f"{scenario_breach_minutes} min"),
+        ("Total time at or above warning threshold",
+         _format_duration(base_warning_minutes), _format_duration(scenario_warning_minutes)),
+        ("Total predicted breach duration",
+         _format_duration(base_breach_minutes), _format_duration(scenario_breach_minutes)),
         ("Minimum remaining headroom",
          f"{base_headroom:.1f} kW", f"{scenario_headroom:.1f} kW"),
     ])
@@ -7325,7 +7325,7 @@ elif nav_selection == "🚗 Scenario Analysis":
 
     if scenario_breach_minutes < base_breach_minutes:
         recommendation_parts.append(
-            f"Forecast breach exposure is reduced by {base_breach_minutes - scenario_breach_minutes} minutes."
+            f"Predicted breach duration is reduced by {base_breach_minutes - scenario_breach_minutes} minutes."
         )
 
     if shifted_beyond_horizon_kwh > 0:
@@ -7347,7 +7347,7 @@ elif nav_selection == "🚗 Scenario Analysis":
     )
     _planning_extra_cards = [
         ("ENERGY IMPACT", f"{energy_delta:+.1f} kWh", _planning_energy_detail, "#8EE8DE"),
-        ("CAPACITY BREACH EXPOSURE", f"{scenario_breach_minutes} min", "Across the selected forecast window", "#FFFFFF"),
+        ("PREDICTED BREACH DURATION", _format_duration(scenario_breach_minutes), "Across the selected forecast window", "#FFFFFF"),
     ]
     st.markdown(
         '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));'
@@ -7409,8 +7409,8 @@ elif nav_selection == "🚗 Scenario Analysis":
                 ("Peak demand (kW)", base_peak, scenario_peak, scenario_peak - base_peak),
                 ("Remaining headroom (kW)", base_headroom, scenario_headroom, scenario_headroom - base_headroom),
                 ("Energy in forecast window (kWh)", base_energy_kwh, scenario_energy_kwh, energy_delta),
-                ("Warning exposure (minutes)", base_warning_minutes, scenario_warning_minutes, scenario_warning_minutes - base_warning_minutes),
-                ("Breach exposure (minutes)", base_breach_minutes, scenario_breach_minutes, scenario_breach_minutes - base_breach_minutes),
+                ("Time at or above warning threshold (minutes)", base_warning_minutes, scenario_warning_minutes, scenario_warning_minutes - base_warning_minutes),
+                ("Predicted breach duration (minutes)", base_breach_minutes, scenario_breach_minutes, scenario_breach_minutes - base_breach_minutes),
             ],
             columns=["Measure", "Baseline Demand Forecast", "Adjusted Demand Forecast", "Difference"],
         )
@@ -7481,34 +7481,34 @@ elif nav_selection == "🚗 Scenario Analysis":
                 f"{abs(energy_change_pct):.1f}% {'more' if energy_change_pct >= 0 else 'less'}"
                 if energy_change_pct is not None else "a different amount of"
             )
+            if scenario_breach_minutes > 0:
+                risk_text = (f"Demand is forecast at or above the warning threshold for **{_format_duration(scenario_warning_minutes)}**, "
+                             f"including **{_format_duration(scenario_breach_minutes)}** at or above grid capacity.")
+            elif scenario_warning_minutes > 0:
+                risk_text = (f"Demand is forecast at or above the warning threshold for **{_format_duration(scenario_warning_minutes)}**. "
+                             "No capacity breaches are predicted.")
+            else:
+                risk_text = "No warning periods or capacity breaches are predicted during the selected forecast period."
             st.markdown(
-                f"**Peak demand:** The LSTM baseline peaks at **{base_peak:.1f} kW**, "
-                f"while the planning-based forecast peaks at **{scenario_peak:.1f} kW** "
-                f"({peak_phrase}). "
-                f"The baseline peak occurs at **{base_peak_time:%d %b %Y, %H:%M}** "
-                f"and the planning-based peak at **{planning_peak_time:%d %b %Y, %H:%M}**.\n\n"
-                f"**Energy:** Total forecast demand changes from **{base_energy_kwh:.1f} kWh** "
-                f"to **{scenario_energy_kwh:.1f} kWh**, representing {energy_phrase} energy "
-                f"over the same forecast window.\n\n"
-                f"**Capacity headroom:** Remaining headroom changes from **{base_headroom:.1f} kW** "
-                f"to **{scenario_headroom:.1f} kW**. "
-                f"The planning scenario has **{scenario_warning_minutes:.0f} minutes** of warning "
-                f"exposure and **{scenario_breach_minutes:.0f} minutes** of capacity-breach exposure.\n\n"
-                "**Interpretation:** The planning-based forecast is a scenario derived from "
-                "the saved LSTM baseline, not a separately trained forecasting model. "
-                "This comparison assesses operational impact; it does not establish "
-                "LSTM accuracy relative to other algorithms."
+                f"**Peak demand:** The planning scenario changes peak demand from **{base_peak:.1f} kW** to **{scenario_peak:.1f} kW** ({peak_phrase}). "
+                f"The adjusted peak occurs at **{planning_peak_time:%d %b %Y, %H:%M}**.\n\n"
+                f"**Energy consumption:** Expected electricity consumption changes from **{base_energy_kwh:.1f} kWh** to **{scenario_energy_kwh:.1f} kWh** ({energy_phrase}).\n\n"
+                f"**Available headroom:** Remaining forecast headroom changes from **{base_headroom:.1f} kW** to **{scenario_headroom:.1f} kW**.\n\n"
+                f"**Capacity risk:** {risk_text}"
             )
-            if scenario_headroom < 0:
-                st.warning(f"**Planning action:** The adjusted scenario exceeds the configured planning capacity "
-                           f"by {abs(scenario_headroom):.1f} kW at peak. Review managed charging, peak coincidence "
+            if scenario_warning_minutes > 0 or scenario_breach_minutes > 0:
+                st.caption("Durations are cumulative across the forecast period, not countdowns or necessarily continuous periods.")
+            st.caption("Planning scenarios adjust the saved LSTM baseline; they are not independently trained or validated forecasts.")
+            if scenario_breach_minutes > 0:
+                st.warning(f"**Planning action:** The adjusted scenario reaches or exceeds the configured planning capacity "
+                           f"with a forecast peak of {scenario_peak:.1f} kW. Review managed charging, peak coincidence "
                            "and the need for additional capacity before committing to expansion.")
             elif scenario_warning_minutes > 0:
                 st.info("**Planning action:** The adjusted forecast reaches the warning band. "
                         "Consider staggering flexible charging and monitoring headroom during peak periods.")
             else:
-                st.info("**Planning action:** No threshold exposure is predicted for this scenario, "
-                        "but retain a margin for uncertainty and validate assumptions against measured demand.")
+                st.info("**Planning action:** No warning periods or capacity breaches are predicted for this scenario, "
+                        "but retain a margin for uncertainty, review historical peak-demand risk and verify capacity against measured demand before expansion.")
             if scenario_peak < base_peak and scenario_growth_pct > 0:
                 st.warning("**Model sensitivity:** Peak demand fell despite positive fleet growth. "
                            "This non-monotonic response warrants checking recursive LSTM stability; "
