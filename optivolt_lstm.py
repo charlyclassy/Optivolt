@@ -8116,23 +8116,24 @@ elif nav_selection == "⚙️ Model Performance":
     * {{box-sizing:border-box}} body {{margin:0;font-family:Arial,sans-serif;line-height:1.45}}
     .scope {{background:#17365d;color:#fff;border-radius:16px;border-top:4px solid #28b9bc;padding:20px}}
     h2 {{font-size:23px;margin:0 0 8px;color:#fff}} p {{margin:6px 0;color:#dce9fa;font-size:15px}}
-    .facts {{display:grid;grid-template-columns:1fr 2fr 1fr;gap:10px;margin:14px 0}}
+    .facts {{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin:14px 0}}
     .fact {{background:#21466e;border-radius:10px;padding:12px;min-width:0;overflow-wrap:anywhere}}
     .fact span {{display:block;color:#c4d9ef;font-size:13px}} .fact strong {{display:block;color:white;font-size:17px;margin-top:4px}}
     @media(max-width:650px) {{.facts {{grid-template-columns:1fr}}}}
     </style></head><body><section class="scope">
-    <h2>Original saved LSTM evaluation</h2>
+    <h2>Saved LSTM Model Evaluation</h2>
     <p>Historical held-out evidence · Previous-day same-time baseline comparison</p>
     <div class="facts">
     <div class="fact"><span>Selected depot</span><strong>{_evaluation_escape(str(st.session_state['current_depot']))}</strong></div>
-    <div class="fact"><span>Evaluation period</span><strong>{_evaluation_escape(_legacy_start)} – {_evaluation_escape(_legacy_end)}</strong></div>
-    <div class="fact"><span>Held-out readings</span><strong>{len(y_test):,}</strong></div>
+    <div class="fact"><span>Validation approach</span><strong>Held-out testing</strong></div>
+    <div class="fact"><span>Evaluation coverage</span><strong>{len(y_test):,} readings</strong></div>
     </div>
-    <p>Both models use the same untouched held-out test period. Optional training experiments are separate and do not replace these results.</p>
+    <p>Both models use the same unseen historical demand readings for a fair comparison. Optional training experiments are separate.</p>
     </section></body></html>
     """, height=255, scrolling=True)
     with st.expander("Model health, traceability & uncertainty", expanded=False):
         st.subheader("Model Health & Traceability")
+        st.caption(f"Historical test data period: {_legacy_start} to {_legacy_end}. These are reading timestamps, not the evaluation execution date.")
         st.markdown(
             f"""
             <div class="ov-info-grid-4">
@@ -8230,6 +8231,8 @@ elif nav_selection == "⚙️ Model Performance":
     .opv-mini-grid {{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin:10px 0}}
     .opv-mini {{background:white;border:1px solid #d7e3ef;border-radius:10px;padding:12px;color:#334155!important}}
     .opv-mini strong {{display:block;font-size:26px;color:#17365d!important;margin:4px 0}}
+    .opv-scope-tile {{background:#17365d;color:#d4e4f5;border-radius:10px;padding:12px;min-width:0;overflow-wrap:anywhere}}
+    .opv-scope-tile strong {{display:block;color:#fff;font-size:20px;margin-top:6px}}
     .opv-track {{height:6px;background:#dce4ed;border-radius:8px;overflow:hidden}} .opv-track i {{display:block;height:100%}}
     .opv-table-scroll {{overflow-x:auto;margin:10px 0}}
     .opv-validation table {{width:100%;border-collapse:collapse;background:white;font-size:14px;margin:0!important}}
@@ -8241,7 +8244,12 @@ elif nav_selection == "⚙️ Model Performance":
     </style>
     <section class="opv-validation">
     <h3>Model Performance &amp; Validation Summary</h3>
-    <p>{_perf_escape(str(_performance_depot))} · {_perf_escape(_legacy_start)} to {_perf_escape(_legacy_end)} · {len(y_test):,} held-out readings · Grid capacity: {float(st.session_state["grid_limit"]):,.1f} kW</p>
+    <p>{_perf_escape(str(_performance_depot))} · Historical held-out validation</p>
+    <div class="opv-mini-grid">
+    <div class="opv-scope-tile">Validation approach<strong>Held-out testing</strong></div>
+    <div class="opv-scope-tile">Evaluation coverage<strong>{len(y_test):,} readings</strong></div>
+    <div class="opv-scope-tile">Grid capacity<strong>{float(st.session_state["grid_limit"]):,.1f} kW</strong></div>
+    </div>
     <h4>Historical prediction error tolerance</h4>
     <div class="opv-mini-grid">{_perf_cards}</div>
     <p>The bands overlap: within ±1 kW is included in within ±3 kW. These are descriptive error bands, not operational acceptance thresholds or error-free prediction rates.</p>
@@ -8251,10 +8259,10 @@ elif nav_selection == "⚙️ Model Performance":
     <div class="opv-note"><h4>Evaluation conclusion</h4><p>{_perf_conclusion} Recorded breach recall: {_perf_escape(str(model_meta['metrics_xgb']['recall']))}. Use for exploratory demand forecasting and capacity planning with supplementary risk checks. These results do not establish multi-step or hybrid forecast accuracy.</p></div>
     </section>
     </body></html>
-    """, height=790, scrolling=True)
+    """, height=890, scrolling=True)
 
     st.subheader(
-        f"Held-Out Test Analysis — {y_test.index.min():%d %b %Y} to {y_test.index.max():%d %b %Y}"
+        "Held-Out Test Analysis"
     )
 
     # Full held-out test metrics. The 7-day plots below are visual zooms only.
