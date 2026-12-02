@@ -40,7 +40,7 @@ def render(selected=None):
     # A placeholder lets the panel reflect a forecast saved further down this
     # SAME Streamlit run, rather than showing the pre-generation snapshot.
     consistency_slot = st.empty()
-    def _show_consistency():
+    def _show_consistency(render_phase):
         with consistency_slot.container():
             st.markdown('#### Saved LSTM Forecast · Consistency Check')
             st.caption('Forecast consistency upgrade v1.3 · Shared baseline for Planning, Alerts and Reports')
@@ -58,13 +58,13 @@ def render(selected=None):
                     _reference_reader = getattr(_ov_forecast_store, 'forecast_reference', None)
                     _ref = _reference_reader(_snapshot) if callable(_reference_reader) else None
                     st.markdown("""<style>
-                    .st-key-ov_saved_forecast_metrics [data-testid="stMetric"] {background:linear-gradient(145deg,#FBFDFF,#EEF4FC) !important;}
-                    .st-key-ov_saved_forecast_metrics [data-testid="stMetricLabel"],
-                    .st-key-ov_saved_forecast_metrics [data-testid="stMetricLabel"] * {color:#334155 !important;-webkit-text-fill-color:#334155 !important;opacity:1 !important;}
-                    .st-key-ov_saved_forecast_metrics [data-testid="stMetricValue"],
-                    .st-key-ov_saved_forecast_metrics [data-testid="stMetricValue"] * {color:#102E54 !important;-webkit-text-fill-color:#102E54 !important;opacity:1 !important;}
-                    </style>""", unsafe_allow_html=True)
-                    with st.container(key='ov_saved_forecast_metrics'):
+                    .st-key-ov_saved_forecast_metrics_initial [data-testid="stMetric"] {background:linear-gradient(145deg,#FBFDFF,#EEF4FC) !important;}
+                    .st-key-ov_saved_forecast_metrics_initial [data-testid="stMetricLabel"],
+                    .st-key-ov_saved_forecast_metrics_initial [data-testid="stMetricLabel"] * {color:#334155 !important;-webkit-text-fill-color:#334155 !important;opacity:1 !important;}
+                    .st-key-ov_saved_forecast_metrics_initial [data-testid="stMetricValue"],
+                    .st-key-ov_saved_forecast_metrics_initial [data-testid="stMetricValue"] * {color:#102E54 !important;-webkit-text-fill-color:#102E54 !important;opacity:1 !important;}
+                    </style>""".replace("ov_saved_forecast_metrics_initial", f"ov_saved_forecast_metrics_{render_phase}"), unsafe_allow_html=True)
+                    with st.container(key=f'ov_saved_forecast_metrics_{render_phase}'):
                         _col1, _col2, _col3 = st.columns(3)
                         _col1.metric('Saved LSTM peak', f'{max(_series):.2f} kW')
                         _current_capacity, _current_warning = dep.configured_thresholds(depot)
@@ -80,7 +80,7 @@ def render(selected=None):
                         st.caption(f'Saved in: {_storage}. Local Streamlit storage is not guaranteed to survive an app restart.')
             except (ImportError, OSError, KeyError, TypeError, ValueError) as _forecast_exc:
                 st.warning(f'Saved forecast status could not be checked: {_forecast_exc}')
-    _show_consistency()
+    _show_consistency("initial")
     if source != SOURCES[0]:
         st.caption('After saving a new depot, select it here. Newly uploaded depots need a compatible trained model before forecasting.')
     st.markdown('### 3 · Demand prediction')
@@ -88,6 +88,6 @@ def render(selected=None):
         dep.render_fast_forecast(depot)
         # The save occurs within render_fast_forecast, after the first panel
         # render. Draw it again into the same placeholder on this run.
-        _show_consistency()
+        _show_consistency("refreshed")
     except Exception as exc:
         st.error(f'Prediction unavailable: {exc}')
