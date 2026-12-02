@@ -7588,12 +7588,9 @@ elif nav_selection == "🚗 Scenario Analysis":
 elif nav_selection == "⚙️ Model Performance":
     _depot_workspace_navy_style()
     st.title("⚙️ Model Performance")
-    st.markdown("## Historical Model Performance & Evaluation")
-    st.caption("Original saved LSTM evaluation and previous-day baseline comparison. These are historical held-out results, not today's forecast or an experiment currently training.")
     _historical_dates = pd.to_datetime(y_test.index, errors="coerce")
-    if len(_historical_dates) and not pd.isna(_historical_dates.min()):
-        st.caption(f"Evaluation period: {_historical_dates.min():%d %b %Y %H:%M} – {_historical_dates.max():%d %b %Y %H:%M} · {len(y_test):,} held-out readings · Depot: {st.session_state.get('current_depot', 'Not selected')}")
-
+    _performance_period = (f"{_historical_dates.min():%d %b %Y} – {_historical_dates.max():%d %b %Y}"
+                           if len(_historical_dates) and not pd.isna(_historical_dates.min()) else "Not recorded")
 
     st.markdown("""
     <style>
@@ -7607,21 +7604,7 @@ elif nav_selection == "⚙️ Model Performance":
 
     # Only display results derived from the selected depot's active pipeline.
     _performance_depot = st.session_state.get("current_depot", "")
-    st.caption(f"Grid capacity: {float(st.session_state['grid_limit']):,.1f} kW · Evidence is depot-specific.")
-    with st.expander("How to interpret evaluation metrics", expanded=False):
-        st.write("Lower MAE and RMSE mean smaller prediction errors. Breach recall measures the proportion of actual capacity breaches detected. Compare models on the same held-out readings; low average error does not guarantee breach detection.")
-    _available_metrics = ["MAE (kW)", "RMSE (kW)", "R²", "Breach recall (%)",
-                          "False alarm ratio (%)", "Breach precision (%)", "F1-score (%)",
-                          "Balanced accuracy (%)", "Specificity (%)", "Mean bias error (kW)"]
-    with st.expander("Adjust evaluation metrics (optional)", expanded=False):
-        _selected_metrics = st.multiselect(
-            "Choose evaluation metrics", _available_metrics,
-            default=_available_metrics[:5], key="depot_performance_metric_selection",
-            help="Five criteria are selected by default. Choose any combination of ten."
-        )
     with st.container(border=True):
-        st.markdown(f"### Depot-specific model evidence · {_html_escape(str(_performance_depot))}")
-        st.caption("Model performance results based on held-out demand readings from the selected depot only.")
         _depot_actual = np.asarray(y_test.values, dtype=float)
         _depot_lstm = np.asarray(xgb_predictions, dtype=float)  # Legacy pipeline key; contains LSTM predictions.
         _depot_baseline = np.asarray(baseline_predictions, dtype=float)
@@ -7654,8 +7637,6 @@ elif nav_selection == "⚙️ Model Performance":
                     "Mean bias error (kW)": float(np.mean(_pred - _a)),
                 })
             _depot_metrics = pd.DataFrame(_rows)
-            st.markdown("#### Original saved model · historical held-out evaluation")
-            st.caption("This is saved historical evaluation evidence, not a newly generated forecast. The evaluation dates are shown below when present in the original saved records.")
             from streamlit.components.v1 import html as _performance_frame
             from html import escape as _perf_escape
             _pm = _depot_metrics.iloc[1]
@@ -7686,8 +7667,8 @@ elif nav_selection == "⚙️ Model Performance":
                 'h2{margin:0 0 8px;font-size:23px}p{margin:10px 0;line-height:1.4}.grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}'
                 '.tile{background:#20466d;border-radius:10px;padding:13px;border-top:3px solid #42ced1}small,span{color:#d3e2f4;display:block;font-size:13px}strong{display:block;font-size:25px;margin:7px 0} @media(max-width:650px){.grid{grid-template-columns:repeat(2,minmax(0,1fr))}}'
                 '</style></head><body><section><h2>' + _perf_escape(str(_performance_depot)) + ' — Model Performance Dashboard</h2>'
-                '<p style="color:#c9dcef">Original saved model · historical held-out evaluation</p><div class="grid">' + _tile_html + '</div>'
-                '<p style="color:#91e5da">' + _perf_escape(_assessment) + '</p><p style="font-size:13px;color:#d3e2f4">Not validation of multi-step or hybrid forecasts. Average error alone does not establish breach detection reliability.</p></section></body></html>', height=490, scrolling=True)
+                '<p style="color:#c9dcef">Original saved model · historical held-out evaluation</p><p style="color:#d3e2f4">' + _perf_escape(_performance_period) + ' · Selected depot readings only</p><div class="grid">' + _tile_html + '</div>'
+                '<p style="color:#91e5da">' + _perf_escape(_assessment) + '</p><p style="font-size:13px;color:#d3e2f4">Not validation of multi-step or hybrid forecasts. Average error alone does not establish breach detection reliability.</p></section></body></html>', height=540, scrolling=True)
             # The duplicate two-model score table and the coloured review/retrain
             # banner are intentionally omitted from the presentation view.
             # Scores remain computed above for traceability and are shown in the
@@ -7728,6 +7709,17 @@ elif nav_selection == "⚙️ Model Performance":
                 st.plotly_chart(_error, use_container_width=True)
         else:
             st.info("No valid held-out observations are available for this depot.")
+    with st.expander("How to interpret evaluation metrics", expanded=False):
+        st.write("Lower MAE and RMSE mean smaller prediction errors. Breach recall measures the proportion of actual capacity breaches detected. Compare models on the same held-out readings; low average error does not guarantee breach detection.")
+    _available_metrics = ["MAE (kW)", "RMSE (kW)", "R²", "Breach recall (%)",
+                          "False alarm ratio (%)", "Breach precision (%)", "F1-score (%)",
+                          "Balanced accuracy (%)", "Specificity (%)", "Mean bias error (kW)"]
+    with st.expander("Adjust evaluation metrics (optional)", expanded=False):
+        _selected_metrics = st.multiselect(
+            "Choose evaluation metrics", _available_metrics,
+            default=_available_metrics[:5], key="depot_performance_metric_selection",
+            help="Five criteria are selected by default. Choose any combination of ten."
+        )
     # Final four-model comparison is archived Bexleyheath evidence only.
     if _performance_depot == "Bexleyheath" and FINAL_METRICS_FILE.exists():
         try:
@@ -8217,7 +8209,9 @@ elif nav_selection == "⚙️ Model Performance":
         for label,value,color in [("Within ±1 kW",_within_1_pct,"#087f78"),("Within ±3 kW",_within_3_pct,"#087f78"),("Above 3 kW",_above_3_pct,"#b45309")]
     )
     _perf_conclusion = ("The saved LSTM reduces both MAE and RMSE compared with the previous-day baseline." if mae_improvement > 0 and rmse_improvement > 0 else "Review the error comparison: the saved LSTM does not improve both error metrics.")
-    st.markdown(f"""
+    from streamlit.components.v1 import html as _validation_frame
+    _validation_frame(f"""
+    <html><head><meta charset="utf-8"></head><body style="margin:0;font-family:Arial,sans-serif">
     <style>
     .opv-validation {{background:#f7faff;border:1px solid #cddded;border-radius:14px;padding:18px;color:#172b46!important;font-size:15px;line-height:1.45}}
     .opv-validation h3,.opv-validation h4 {{color:#17365d!important;margin:0 0 8px!important;padding:0!important}}
@@ -8245,7 +8239,8 @@ elif nav_selection == "⚙️ Model Performance":
     <p>Both models are evaluated on the same held-out observations, excluded from LSTM training.</p>
     <div class="opv-note"><h4>Evaluation conclusion</h4><p>{_perf_conclusion} Recorded breach recall: {_perf_escape(str(model_meta['metrics_xgb']['recall']))}. Use for exploratory demand forecasting and capacity planning with supplementary risk checks. These results do not establish multi-step or hybrid forecast accuracy.</p></div>
     </section>
-    """, unsafe_allow_html=True)
+    </body></html>
+    """, height=790, scrolling=True)
 
     st.subheader(
         f"Held-Out Test Analysis — {y_test.index.min():%d %b %Y} to {y_test.index.max():%d %b %Y}"
