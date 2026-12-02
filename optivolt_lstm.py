@@ -8183,222 +8183,10 @@ elif nav_selection == "⚙️ Model Performance":
                     if _accuracy_actual.size else float("nan"))
     _heldout_rmse = (float(np.sqrt(mean_squared_error(_accuracy_actual, _accuracy_pred)))
                      if _accuracy_actual.size else float("nan"))
-    st.subheader("Historical LSTM Forecast Accuracy Summary")
-    st.caption(
-        "Calculated from the complete held-out test set. These percentages measure "
-        "the size of prediction errors, not the proportion of perfectly correct forecasts. "
-        "The ±1 kW and ±3 kW bands are descriptive, not operational acceptance thresholds."
-    )
-    mae_value = f"{_heldout_mae:.2f} kW"
-    rmse_value = f"{_heldout_rmse:.2f} kW"
-    r2_value = f"{_heldout_r2:.3f}" if np.isfinite(_heldout_r2) else "N/A"
-    within_1_value = f"{_within_1_pct:.1f}%" if np.isfinite(_within_1_pct) else "N/A"
-    within_3_value = f"{_within_3_pct:.1f}%" if np.isfinite(_within_3_pct) else "N/A"
-    above_3_value = f"{_above_3_pct:.1f}%" if np.isfinite(_above_3_pct) else "N/A"
-
-    st.markdown(
-        f"""
-        <style>
-        .perf-card-grid {{
-            display: grid;
-            grid-template-columns: repeat(4, minmax(0, 1fr));
-            gap: 16px;
-            margin: 14px 0 22px 0;
-        }}
-        .perf-card {{
-            background: linear-gradient(180deg, #F8FBFF 0%, #EAF3FC 100%);
-            border: 1px solid #CFE0F5;
-            border-radius: 12px;
-            padding: 14px 16px 18px 20px;
-            min-height: 112px;
-            box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
-        }}
-        .perf-card-label {{
-            color: #64748B;
-            font-size: 0.88rem;
-            font-weight: 600;
-            line-height: 1.25;
-            letter-spacing: 0.02em;
-            text-transform: uppercase;
-            white-space: normal;
-            overflow: visible;
-            text-overflow: clip;
-            margin-bottom: 8px;
-        }}
-        .perf-card-value {{
-            color: #0F172A;
-            font-size: 2rem;
-            font-weight: 700;
-            line-height: 1.05;
-        }}
-        @media (max-width: 900px) {{
-            .perf-card-grid {{
-                grid-template-columns: repeat(2, minmax(0, 1fr));
-            }}
-        }}
-        @media (max-width: 560px) {{
-            .perf-card-grid {{
-                grid-template-columns: 1fr;
-            }}
-        }}
-        </style>
-
-        """,
-        unsafe_allow_html=True,
-    )
-    
-    _within_1_width = max(0.0, min(100.0, float(_within_1_pct))) if np.isfinite(_within_1_pct) else 0.0
-    _within_3_width = max(0.0, min(100.0, float(_within_3_pct))) if np.isfinite(_within_3_pct) else 0.0
-    _above_3_width = max(0.0, min(100.0, float(_above_3_pct))) if np.isfinite(_above_3_pct) else 0.0
-
-    st.markdown(
-        f"""
-        <style>
-        .tolerance-summary-wrap {{
-            background: linear-gradient(180deg, #F8FBFF 0%, #EEF5FC 100%);
-            border: 1px solid #D6E4F0;
-            border-radius: 14px;
-            padding: 16px 18px 14px 18px;
-            margin: 0.35rem 0 1rem 0;
-            box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
-        }}
-        .tolerance-summary-title {{
-            color: #0F172A;
-            font-size: 1.05rem;
-            font-weight: 700;
-            margin-bottom: 14px;
-        }}
-        .tolerance-summary-grid {{
-            display: grid;
-            grid-template-columns: repeat(3, minmax(0, 1fr));
-            gap: 18px;
-        }}
-        .tolerance-card {{
-            background: rgba(255,255,255,0.72);
-            border: 1px solid #DCE7F2;
-            border-radius: 12px;
-            padding: 14px 14px 12px 14px;
-        }}
-        .tolerance-card-label {{
-            color: #475569;
-            font-size: 0.95rem;
-            font-weight: 600;
-            margin-bottom: 8px;
-            line-height: 1.3;
-        }}
-        .tolerance-card-value {{
-            color: #0F9F50;
-            font-size: 2rem;
-            font-weight: 700;
-            line-height: 1.0;
-            margin-bottom: 10px;
-        }}
-        .tolerance-card-value.warn {{
-            color: #DC2626;
-        }}
-        .tolerance-meter {{
-            width: 100%;
-            height: 10px;
-            background: #E5E7EB;
-            border-radius: 999px;
-            overflow: hidden;
-            margin-bottom: 8px;
-        }}
-        .tolerance-meter-fill {{
-            height: 100%;
-            border-radius: 999px;
-        }}
-        .tolerance-meter-fill.good1 {{
-            width: {_within_1_width:.1f}%;
-            background: linear-gradient(90deg, #0F766E 0%, #15803D 100%);
-        }}
-        .tolerance-meter-fill.good2 {{
-            width: {_within_3_width:.1f}%;
-            background: linear-gradient(90deg, #0F766E 0%, #0F9F8F 100%);
-        }}
-        .tolerance-meter-fill.warn {{
-            width: {_above_3_width:.1f}%;
-            background: linear-gradient(90deg, #F97316 0%, #DC2626 100%);
-        }}
-        .tolerance-card-caption {{
-            color: #64748B;
-            font-size: 0.92rem;
-            line-height: 1.35;
-        }}
-        .tolerance-summary-note {{
-            color: #475569;
-            font-size: 0.92rem;
-            line-height: 1.45;
-            margin-top: 12px;
-        }}
-        @media (max-width: 900px) {{
-            .tolerance-summary-grid {{
-                grid-template-columns: 1fr;
-            }}
-        }}
-        </style>
-
-        <div class="tolerance-summary-wrap">
-            <div class="tolerance-summary-title">LSTM Prediction Accuracy — Error Tolerance Summary</div>
-            <div class="tolerance-summary-grid">
-                <div class="tolerance-card">
-                    <div class="tolerance-card-label">Predictions Within ±1 kW</div>
-                    <div class="tolerance-card-value">{within_1_value}</div>
-                    <div class="tolerance-meter"><div class="tolerance-meter-fill good1"></div></div>
-                    <div class="tolerance-card-caption">Absolute error is 1 kW or less.</div>
-                </div>
-                <div class="tolerance-card">
-                    <div class="tolerance-card-label">Predictions Within ±3 kW</div>
-                    <div class="tolerance-card-value">{within_3_value}</div>
-                    <div class="tolerance-meter"><div class="tolerance-meter-fill good2"></div></div>
-                    <div class="tolerance-card-caption">Absolute error is 3 kW or less.</div>
-                </div>
-                <div class="tolerance-card">
-                    <div class="tolerance-card-label">Predictions With Errors Above 3 kW</div>
-                    <div class="tolerance-card-value warn">{above_3_value}</div>
-                    <div class="tolerance-meter"><div class="tolerance-meter-fill warn"></div></div>
-                    <div class="tolerance-card-caption">Absolute error is greater than 3 kW.</div>
-                </div>
-            </div>
-            <div class="tolerance-summary-note">
-                These percentages describe <strong>prediction-error magnitude</strong>, not the share of error-free forecasts.
-                A value within ±1 kW still contains error; it is simply a small error.
-            </div>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
-
-
-    tbl = {
-        "Analytics Architecture Signature": ["Mean Absolute Error (MAE)", "Root Mean Squared Error (RMSE)", "Breach Recall Capture Rate (TPR)", "False Alarm Ratio (FP / (TP + FP))"],
-        "Previous-Day Same-Hour Baseline": [f"{model_meta['metrics_baseline']['mae']} kW", f"{model_meta['metrics_baseline']['rmse']} kW", model_meta['metrics_baseline']['recall'], model_meta['metrics_baseline']['far']],
-        "LSTM Depot Demand Forecast Model": [f"{model_meta['metrics_xgb']['mae']} kW", f"{model_meta['metrics_xgb']['rmse']} kW", model_meta['metrics_xgb']['recall'], model_meta['metrics_xgb']['far']]
-    }
-    _arch_df = pd.DataFrame(tbl).set_index("Analytics Architecture Signature")
-    _arch_html = """
-    <div class="ov-architecture-table-wrap">
-        <table class="ov-architecture-table">
-            <thead>
-                <tr>
-                    <th>Evaluation Metric</th>
-                    <th>Previous-Day Same-Time Baseline</th>
-                    <th>LSTM Depot Demand Forecast Model</th>
-                </tr>
-            </thead>
-            <tbody>
-    """
-    for _metric_name, _row in _arch_df.iterrows():
-        _arch_html += (
-            "<tr>"
-            f"<td>{_metric_name}</td>"
-            f"<td>{_row.iloc[0]}</td>"
-            f"<td>{_row.iloc[1]}</td>"
-            "</tr>"
-        )
-    _arch_html += "</tbody></table></div>"
-    st.markdown(_arch_html, unsafe_allow_html=True)
-
+    from html import escape as _perf_escape
+    def _perf_pct(value):
+        return f"{value:.1f}%" if np.isfinite(value) else "N/A"
+    within_3_value = _perf_pct(_within_3_pct)
     mae_improvement = (
         100.0
         * (model_meta["metrics_baseline"]["mae"] - model_meta["metrics_xgb"]["mae"])
@@ -8414,39 +8202,49 @@ elif nav_selection == "⚙️ Model Performance":
         else 0.0
     )
 
-    st.markdown("#### LSTM Improvement vs Previous-Day Same-Time Baseline")
-    st.markdown(
-        f"""
-        <div class="perf-card-grid" style="grid-template-columns: repeat(2, minmax(0, 1fr));">
-            <div class="perf-card">
-                <div class="perf-card-label">MAE Reduction vs Baseline</div>
-                <div class="perf-card-value">{mae_improvement:.1f}%</div>
-            </div>
-            <div class="perf-card">
-                <div class="perf-card-label">RMSE Reduction vs Baseline</div>
-                <div class="perf-card-value">{rmse_improvement:.1f}%</div>
-            </div>
-        </div>
-        """,
-        unsafe_allow_html=True,
+    _perf_rows = [
+        ("Mean absolute error (MAE)", "mae", " kW", f"{mae_improvement:+.1f}% reduction" if mae_improvement >= 0 else f"{abs(mae_improvement):.1f}% increase"),
+        ("Root mean squared error (RMSE)", "rmse", " kW", f"{rmse_improvement:+.1f}% reduction" if rmse_improvement >= 0 else f"{abs(rmse_improvement):.1f}% increase"),
+        ("Breach recall (TPR)", "recall", "", "Higher is better"),
+        ("False alarm ratio", "far", "", "Lower is better"),
+    ]
+    _perf_table = "".join(
+        "<tr><th scope='row'>" + _perf_escape(label) + "</th><td>" + _perf_escape(str(model_meta['metrics_baseline'][key])+unit) + "</td><td><strong>" + _perf_escape(str(model_meta['metrics_xgb'][key])+unit) + "</strong></td><td>" + _perf_escape(change) + "</td></tr>"
+        for label,key,unit,change in _perf_rows
     )
-
-    st.caption("Evaluation uses the same held-out test observations for LSTM and baseline; the test set was not used for LSTM training.")
-    from streamlit.components.v1 import html as _conclusion_frame
-    from html import escape as _conclusion_escape
-    _conclusion = ("The saved LSTM has lower MAE and RMSE than the previous-day baseline in this historical evaluation."
-                   if mae_improvement > 0 and rmse_improvement > 0 else
-                   "The saved LSTM does not show improvement on both error metrics; review the comparison before relying on it.")
-    _recall_display = str(model_meta['metrics_xgb']['recall'])
-    _conclusion_frame('<!doctype html><html><head><meta charset="utf-8"><style>'
-        'body{margin:0;font:16px Arial,sans-serif;color:white}section{background:#17365a;padding:20px;border-radius:16px}'
-        'h2{margin:0 0 12px;font-size:23px}p{line-height:1.5;margin:8px 0}b{color:#91e5da}'
-        '</style></head><body><section><h2>Model Evaluation Conclusion</h2><p>' + _conclusion + '</p>'
-        '<p><b>Historical error tolerance:</b> ' + _conclusion_escape(within_3_value) + ' of valid predictions were within 3 kW.</p>'
-        '<p><b>Recorded breach recall:</b> ' + _conclusion_escape(_recall_display) + '.</p>'
-        '<p><b>Recommended application:</b> Exploratory demand forecasting and capacity planning, with supplementary risk checks. '
-        'These saved-model results do not establish multi-step or hybrid forecast accuracy.</p></section></body></html>', height=280, scrolling=True)
-
+    _perf_cards = "".join(
+        f'<div class="opv-mini"><span>{label}</span><strong>{_perf_pct(value)}</strong><div class="opv-track"><i style="width:{max(0,min(100,float(value))) if np.isfinite(value) else 0}%;background:{color}"></i></div></div>'
+        for label,value,color in [("Within ±1 kW",_within_1_pct,"#087f78"),("Within ±3 kW",_within_3_pct,"#087f78"),("Above 3 kW",_above_3_pct,"#b45309")]
+    )
+    _perf_conclusion = ("The saved LSTM reduces both MAE and RMSE compared with the previous-day baseline." if mae_improvement > 0 and rmse_improvement > 0 else "Review the error comparison: the saved LSTM does not improve both error metrics.")
+    st.markdown(f"""
+    <style>
+    .opv-validation {{background:#f7faff;border:1px solid #cddded;border-radius:14px;padding:18px;color:#172b46!important;font-size:15px;line-height:1.45}}
+    .opv-validation h3,.opv-validation h4 {{color:#17365d!important;margin:0 0 8px!important;padding:0!important}}
+    .opv-validation p {{color:#334155!important;margin:8px 0!important}}
+    .opv-mini-grid {{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin:10px 0}}
+    .opv-mini {{background:white;border:1px solid #d7e3ef;border-radius:10px;padding:12px;color:#334155!important}}
+    .opv-mini strong {{display:block;font-size:26px;color:#17365d!important;margin:4px 0}}
+    .opv-track {{height:6px;background:#dce4ed;border-radius:8px;overflow:hidden}} .opv-track i {{display:block;height:100%}}
+    .opv-table-scroll {{overflow-x:auto;margin:10px 0}}
+    .opv-validation table {{width:100%;border-collapse:collapse;background:white;font-size:14px;margin:0!important}}
+    .opv-validation th,.opv-validation td {{padding:10px!important;border:1px solid #d7e3ef;color:#17365d!important;text-align:left}}
+    .opv-validation thead th {{background:#17365d;color:white!important}}
+    .opv-validation tbody td:nth-child(3) {{background:#e8f5f3}}
+    .opv-validation .opv-note {{border-left:4px solid #087f78;padding:8px 12px;background:#eaf3fa;margin-top:12px}}
+    @media(max-width:650px) {{.opv-mini-grid {{grid-template-columns:1fr}}}}
+    </style>
+    <section class="opv-validation">
+    <h3>Model Performance &amp; Validation Summary</h3>
+    <h4>Historical prediction error tolerance</h4>
+    <div class="opv-mini-grid">{_perf_cards}</div>
+    <p>The bands overlap: within ±1 kW is included in within ±3 kW. These are descriptive error bands, not operational acceptance thresholds or error-free prediction rates.</p>
+    <h4>Comparison with previous-day same-time baseline</h4>
+    <div class="opv-table-scroll"><table><thead><tr><th>Metric</th><th>Baseline</th><th>Saved LSTM</th><th>Comparison</th></tr></thead><tbody>{_perf_table}</tbody></table></div>
+    <p>Both models are evaluated on the same held-out observations, excluded from LSTM training.</p>
+    <div class="opv-note"><h4>Evaluation conclusion</h4><p>{_perf_conclusion} Recorded breach recall: {_perf_escape(str(model_meta['metrics_xgb']['recall']))}. Use for exploratory demand forecasting and capacity planning with supplementary risk checks. These results do not establish multi-step or hybrid forecast accuracy.</p></div>
+    </section>
+    """, unsafe_allow_html=True)
 
     st.subheader(
         f"Held-Out Test Analysis — {y_test.index.min():%d %b %Y} to {y_test.index.max():%d %b %Y}"
