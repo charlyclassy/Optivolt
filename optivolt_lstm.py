@@ -6231,16 +6231,21 @@ elif nav_selection == "🚗 Scenario Analysis":
         st.markdown("### Step 1 — LSTM Baseline Demand Forecast")
         from streamlit.components.v1 import html as _baseline_intro_frame
         _baseline_intro_frame(
-            '<div style="background:#10294b;color:#e5efff;font:16px/1.5 Arial,sans-serif;">'
-            'Generate an electricity demand forecast before applying fleet growth and charging-management scenarios. No model retraining occurs.</div>',
+            '<!doctype html><html><head><style>html,body{margin:0;background:#10294b !important;}'
+            'body p{margin:0;color:#ffffff !important;-webkit-text-fill-color:#ffffff !important;'
+            'font:16px/1.5 Arial,sans-serif;}</style></head><body>'
+            '<p>Generate an electricity demand forecast before applying fleet growth and charging-management scenarios. No model retraining occurs.</p></body></html>',
             height=64, scrolling=False)
         _time_choices = [f"{hour:02d}:{minute:02d}" for hour in range(24) for minute in (0, 15, 30, 45)]
         _duration_label = st.radio(
             "Forecast duration",
             ["24 hours", "48 hours", "72 hours", "7 days", "14 days", "30 days", "Custom date range"],
             index=2, horizontal=True, key="planning_duration_choice",
-            help="Choose a quick duration or specify a custom end date and time.",
+
         )
+        _baseline_intro_frame(
+            '<html><body style="margin:0;background:#10294b"><p style="margin:0;color:#e5efff !important;-webkit-text-fill-color:#e5efff !important;font:14px/1.4 Arial,sans-serif">Choose a quick duration or select Custom date range to specify an end date and time.</p></body></html>',
+            height=44, scrolling=False)
         _date_col1, _time_col1 = st.columns([2, 1])
         with _date_col1:
             _start_day = st.date_input("Forecast From — date", value=_default_start.date(), key="planning_from_date")
