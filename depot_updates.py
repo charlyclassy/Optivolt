@@ -1243,8 +1243,9 @@ def render_fast_forecast(name):
             ['Future demand prediction', 'Forecast after latest observations'],
             key=purpose_key,
             horizontal=True,
+            format_func=lambda value: 'Future-date demand forecast' if value == 'Future demand prediction' else 'Forecast from latest recorded demand',
             on_change=_on_purpose_change,
-            help='A future-date forecast uses historical demand as its input pattern, not measurements from the chosen future date.',
+            help='Choose a future calendar date, or start immediately after the last reading in the depot dataset. Selecting 30 days defaults to the latter; you can change the purpose.',
         )
         a, b = st.columns(2)
         with a:
@@ -1266,21 +1267,36 @@ def render_fast_forecast(name):
             model_title = 'LSTM 2 — Long-term forecast'
         elif hours > 72:
             method = 'Existing LSTM + historical profile'
-            model_title = 'LSTM 1 — Hybrid forecast'
+            model_title = 'Hybrid Demand Forecast'
         else:
             method = 'Existing LSTM + historical profile'
             model_title = 'LSTM 1 — Short-term forecast'
 
-        st.markdown(
-            '<div style="background:#17365D;border-left:4px solid #3478F6;'
-            'border-radius:10px;padding:10px 14px;margin-top:4px;">'
-            '<div style="color:#FFFFFF;-webkit-text-fill-color:#FFFFFF;'
-            'font-weight:750;font-size:15px;">'
-            'Selected method: ' + html.escape(model_title) + '</div>'
-            '</div>', unsafe_allow_html=True,
-        )
+        if method.startswith('Dedicated'):
+            explanation = 'The saved LSTM 2 generates a direct 30-day forecast from the latest observed demand.'
+        elif hours > 72:
+            explanation = 'Combines short-term LSTM 1 predictions (first 72 hours) with historical demand profiles for the remaining period. The hybrid method is not independently validated by the LSTM 1 evaluation.'
+        elif scenario_selected:
+            explanation = 'LSTM 1 uses historical-pattern input for the selected future start date.'
+        else:
+            explanation = 'LSTM 1 generates a short-term recursive forecast from the latest observed demand.'
         if hours == 720 and not long_term_ready:
-            st.caption('LSTM 2 unavailable — using LSTM 1.')
+            explanation += ' LSTM 2 is unavailable for this depot; the hybrid method is used instead.'
+        elif hours == 720 and scenario_selected:
+            explanation += ' To use LSTM 2, select Forecast from latest recorded demand.'
+        from streamlit.components.v1 import html as _method_frame
+        _method_frame(
+            '<!doctype html><html><head><meta charset="utf-8"><style>'
+            'body{margin:0;font:15px/1.45 Arial,sans-serif;color:#fff}'
+            '.method{background:#17365D;border-left:4px solid #3478F6;'
+            'border-radius:10px;padding:12px 14px;box-sizing:border-box}'
+            '.label{color:#8ce2d8;font-size:13px;font-weight:bold;margin:5px 0}'
+            'p{margin:0;color:#d3e2f4}</style></head><body><div class="method">'
+            '<strong>Selected method: ' + html.escape(model_title) + '</strong>'
+            '<div class="label">Automatic model selection</div><p>'
+            + html.escape(explanation) + '</p></div></body></html>',
+            height=150, scrolling=True,
+        )
     import html as _html
     import math as _math
     from lstm_evaluation_cards import load_evidence
@@ -1296,13 +1312,23 @@ def render_fast_forecast(name):
     render_reliability(_long, _base if _matching else {}, _risk if _matching else {},
                        scenario_selected or (hours > 72 and not _long), hours)
     with st.expander('Forecast methods and limitations', expanded=False):
-        st.write('LSTM 1 uses recursive predictions up to 72 hours. Extended hybrid forecasts use historical profiles after that. LSTM 2 provides a direct 30-day forecast after the latest observations when available. These are different evaluation scopes, not a matched comparison.')
+        st.write('LSTM 1 uses recursive predictions up to 72 hours. Extended hybrid forecasts use historical profiles after that. LSTM 2 provides a direct 30-day forecast after the latest observations when available. The hybrid method is not an independently validated long-term LSTM model. These are different evaluation scopes, not a matched comparison.')
     with st.container(border=True):
         st.markdown('<div class="ov-section"><strong>Forecast configuration</strong><small>Selected depot · prediction date</small></div>', unsafe_allow_html=True)
         st.markdown(f'<div class="ov-period"><strong>Selected depot:</strong> {_html.escape(str(name))} · <strong>Forecast horizon:</strong> {int(hours)} hours</div>', unsafe_allow_html=True)
         scenario = mode.startswith('Future demand prediction')
         future_date = None
         growth_pct = 0
+        if not scenario:
+            try:
+                _latest_slot = _regular(observations(name)).index.max()
+                if pd.notna(_latest_slot):
+                    _next_slot = _latest_slot + pd.Timedelta(minutes=15)
+                    st.caption(f'Latest recorded demand interval: {_latest_slot:%d %b %Y, %H:%M} UTC. Forecast starts: {_next_slot:%d %b %Y, %H:%M} UTC — not necessarily today.')
+            except (OSError, ValueError, TypeError, KeyError):
+                st.caption('The forecast starts after the latest available demand reading. Its date is unavailable until valid observations are loaded.')
+        else:
+            st.caption('Choose a future calendar date. Historical demand patterns provide the forecast input, not measured demand from that future date.')
         if scenario:
             future_date = st.date_input('Prediction start date',
                 value=date.today() + timedelta(days=1), min_value=date.today(),
@@ -1393,7 +1419,7 @@ def render_fast_forecast(name):
                 st.caption('**Forecast method: LSTM 2 — Long-term forecast.** '
                            'A 30-day forecast using the saved long-term model.')
             elif hours > 72:
-                st.caption(f'**Forecast method: LSTM 1 — Hybrid forecast.** '
+                st.caption(f'**Forecast method: Hybrid Demand Forecast.** '
                            f'A {hours // 24}-day future-demand simulation using historical depot '
                            'patterns without assumed demand growth.')
             else:
@@ -1413,7 +1439,7 @@ def render_fast_forecast(name):
             _saved_payload = forecast_results_store.save(
                 name, pred, capacity,
                 'LSTM 2 · 30-day forecast' if method.startswith('Dedicated')
-                else ('LSTM 1 · hybrid forecast' if hours > 72
+                else ('Hybrid Demand Forecast (LSTM 1 + historical profiles)' if hours > 72
                       else 'LSTM 1 · short-term forecast'),
             )
             _saved_again = forecast_results_store.load(name)
@@ -1456,7 +1482,7 @@ def render_fast_forecast(name):
         except Exception:
             pass
         actual_method = ('LSTM 2 · direct 30-day' if _long else
-                         'LSTM 1 + historical profile · hybrid' if hours > 72 else
+                         'Hybrid Demand Forecast (LSTM 1 + historical profiles)' if hours > 72 else
                          'LSTM 1 · historical-pattern input' if scenario else 'LSTM 1 · recursive')
         render_outlook(name, peak, capacity, risk, actual_method, warning_threshold=warning_threshold)
         cards([('Total electricity expected to be used', f'{energy_kwh:,.1f} kWh'),
@@ -1480,7 +1506,7 @@ def render_fast_forecast(name):
             name='Configured warning threshold', mode='lines', line=dict(color='#92400E', width=2.5, dash='dot'),
             hoverinfo='skip'))
         fig.update_layout(
-            title=dict(text='Future demand prediction' if scenario else 'LSTM forecast after last observed interval',
+            title=dict(text='Future-date demand forecast' if scenario else 'Forecast from latest recorded demand',
                        font=dict(size=20, color='#0B1F3A')),
             height=520, font=dict(color='#111827', size=16),
             paper_bgcolor='#FFFFFF', plot_bgcolor='#F8FAFC',

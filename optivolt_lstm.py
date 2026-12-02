@@ -6218,6 +6218,8 @@ elif nav_selection == "🚗 Scenario Analysis":
     .st-key-ov_baseline_config [data-testid="stWidgetLabel"] *,
     .st-key-ov_baseline_config [data-testid="stRadio"] label * {color:#e5efff !important;-webkit-text-fill-color:#e5efff !important;}
     .st-key-ov_baseline_config [data-testid="stMarkdownContainer"] h3 {color:#8ce3da !important;-webkit-text-fill-color:#8ce3da !important;}
+    .st-key-ov_baseline_config [data-testid="stWidgetLabel"] svg,
+    .st-key-ov_baseline_config [data-testid="stTooltipIcon"] svg {color:#8ce3da !important;fill:currentColor !important;}
     .st-key-ov_baseline_config [data-testid="stMetric"] {background:#1c4068;border-radius:12px;padding:14px;}
     .st-key-ov_baseline_config [data-testid="stMetricLabel"] * {color:#cbdcf0 !important;-webkit-text-fill-color:#cbdcf0 !important;}
     .st-key-ov_baseline_config [data-testid="stMetricValue"] * {color:#8ce3da !important;-webkit-text-fill-color:#8ce3da !important;}
@@ -6227,7 +6229,11 @@ elif nav_selection == "🚗 Scenario Analysis":
     </style>""", unsafe_allow_html=True)
     with st.container(key="ov_baseline_config"):
         st.markdown("### Step 1 — LSTM Baseline Demand Forecast")
-        st.caption("Generate an electricity demand forecast before applying fleet growth and charging-management scenarios. No model retraining occurs.")
+        from streamlit.components.v1 import html as _baseline_intro_frame
+        _baseline_intro_frame(
+            '<div style="background:#10294b;color:#e5efff;font:16px/1.5 Arial,sans-serif;">'
+            'Generate an electricity demand forecast before applying fleet growth and charging-management scenarios. No model retraining occurs.</div>',
+            height=64, scrolling=False)
         _time_choices = [f"{hour:02d}:{minute:02d}" for hour in range(24) for minute in (0, 15, 30, 45)]
         _duration_label = st.radio(
             "Forecast duration",
@@ -7053,22 +7059,22 @@ elif nav_selection == "🚗 Scenario Analysis":
             fillcolor="rgba(245,158,11,0.10)",
             line_width=0,
             annotation_text="Temporary surge",
-            annotation_position="top left",
+            annotation_position="outside top left",
         )
 
     fig_sc.add_hline(
         y=planning_threshold,
         line_dash="dash",
         line_color="#EF4444",
-        annotation_text="Grid Capacity Threshold",
-        annotation_position="top left",
+        annotation_text=f"Grid Capacity Threshold — {planning_threshold:.1f} kW",
+        annotation_position="top right",
     )
     fig_sc.add_hline(
         y=warning_threshold,
         line_dash="dash",
         line_color="#F59E0B",
-        annotation_text="Warning Threshold",
-        annotation_position="top left",
+        annotation_text=f"Warning Threshold — {warning_threshold:.1f} kW",
+        annotation_position="top right",
     )
 
     demand_upper = float(max(np.max(base_forecast), np.max(scenario_y), planning_threshold))
@@ -7092,8 +7098,8 @@ elif nav_selection == "🚗 Scenario Analysis":
         paper_bgcolor="#F4F8FC",
         plot_bgcolor="#F4F8FC",
         font=dict(color="#334155", size=12),
-        margin=dict(t=62, b=55, l=55, r=35),
-        legend=dict(orientation="h", y=1.12),
+        margin=dict(t=90, b=55, l=55, r=35),
+        legend=dict(orientation="h", y=1.20),
         xaxis=dict(
             title="Forecast Time",
             gridcolor="rgba(148,163,184,0.20)",
@@ -7652,10 +7658,27 @@ elif nav_selection == "⚙️ Model Performance":
             _depot_metrics = pd.DataFrame(_rows)
             st.markdown("#### Original saved model · historical held-out evaluation")
             st.caption("This is saved historical evaluation evidence, not a newly generated forecast. The evaluation dates are shown below when present in the original saved records.")
-            _c1, _c2, _c3 = st.columns(3)
-            _c1.metric("Selected depot", str(_performance_depot))
-            _c2.metric("Held-out observations", f"{int(_valid.sum()):,}")
-            _c3.metric("Saved LSTM MAE", f"{_depot_metrics.iloc[1]['MAE (kW)']:.3f} kW")
+            from streamlit.components.v1 import html as _performance_frame
+            from html import escape as _perf_escape
+            _pm = _depot_metrics.iloc[1]
+            _bm = _depot_metrics.iloc[0]
+            _reduction = (100 * (1 - _pm['MAE (kW)'] / _bm['MAE (kW)'])
+                          if _bm['MAE (kW)'] > 0 else float('nan'))
+            _reduction_text = f"{_reduction:+.1f}%" if np.isfinite(_reduction) else "N/A"
+            _assessment = ("Lower MAE and RMSE than the previous-day baseline."
+                           if _pm['MAE (kW)'] < _bm['MAE (kW)'] and _pm['RMSE (kW)'] < _bm['RMSE (kW)']
+                           else "Review the comparison table for relative model performance.")
+            _tiles = [("Average prediction error", f"{_pm['MAE (kW)']:.2f} kW"),
+                      ("Held-out observations", f"{int(_valid.sum()):,}"),
+                      ("R² score", f"{_pm['R²']:.3f}"), ("MAE reduction vs baseline", _reduction_text)]
+            _tile_html = ''.join(f'<div class="tile"><small>{k}</small><strong>{v}</strong></div>' for k,v in _tiles)
+            _performance_frame('<!doctype html><html><head><meta charset="utf-8"><style>'
+                'body{margin:0;font:16px Arial,sans-serif;color:#fff}section{background:#17365a;border-radius:16px;padding:20px}'
+                'h2{margin:0 0 8px;font-size:23px}p{margin:10px 0;line-height:1.45} .grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}'
+                '.tile{background:#20466d;border-radius:10px;padding:12px}small{color:#d3e2f4;display:block}strong{display:block;font-size:24px;margin-top:6px}'
+                '</style></head><body><section><h2>' + _perf_escape(str(_performance_depot)) + ' — Model Performance Summary</h2>'
+                '<p style="color:#c9dcef">Original saved model · historical held-out evaluation</p><div class="grid">' + _tile_html + '</div>'
+                '<p style="color:#91e5da">' + _assessment + '</p></section></body></html>', height=310, scrolling=True)
             # The duplicate two-model score table and the coloured review/retrain
             # banner are intentionally omitted from the presentation view.
             # Scores remain computed above for traceability and are shown in the
@@ -7663,13 +7686,13 @@ elif nav_selection == "⚙️ Model Performance":
             st.caption("Historical saved-model diagnostic · same held-out readings as the accuracy summary below; not a live forecast.")
             _plot = go.Figure()
             _plot_times = pd.DatetimeIndex(y_test.index)[_valid][:400]
-            _plot.add_scatter(x=_plot_times, y=_a[:400], mode="lines", name="Actual")
-            _plot.add_scatter(x=_plot_times, y=_l[:400], mode="lines", name="Saved LSTM")
-            _plot.add_scatter(x=_plot_times, y=_b[:400], mode="lines", name="Previous-day baseline")
-            _plot.update_layout(title="Historical held-out actual vs predicted (first 400 valid readings)",
+            _plot.add_scatter(x=_plot_times, y=_a[:400], mode="lines", name="Actual", line=dict(color="#174b91", width=2.5))
+            _plot.add_scatter(x=_plot_times, y=_l[:400], mode="lines", name="Saved LSTM", line=dict(color="#009c91", width=2))
+            _plot.add_scatter(x=_plot_times, y=_b[:400], mode="lines", name="Previous-day baseline", line=dict(color="#dc2626", dash="dash"))
+            _plot.update_layout(title="Historical Demand — Actual vs Predicted (first 400 readings)",
                                 xaxis_title="Held-out date and time", yaxis_title="Demand (kW)", height=400,
                                 font=dict(color="#17263B", size=14),
-                                legend=dict(font=dict(color="#17263B", size=13)),
+                                legend=dict(orientation="h", y=1.02, x=0, font=dict(color="#17263B", size=13)),
                                 xaxis=dict(tickfont=dict(color="#334155", size=12)),
                                 yaxis=dict(tickfont=dict(color="#334155", size=12)))
             st.plotly_chart(_plot, use_container_width=True)
@@ -8093,34 +8116,35 @@ elif nav_selection == "⚙️ Model Performance":
         "They remain visible while a new four-model experiment trains; they are **not live training results**. "
         "New experiments are separate from this saved-model evaluation."
     )
-    st.subheader("Model Health & Traceability")
-    st.markdown(
-        f"""
-        <div class="ov-info-grid-4">
-            <div class="ov-info-card">
-                <div class="ov-info-label">Model Health</div>
-                <div class="ov-info-value ov-info-value-small">{model_health_status}</div>
+    with st.expander("Model health, traceability & uncertainty", expanded=False):
+        st.subheader("Model Health & Traceability")
+        st.markdown(
+            f"""
+            <div class="ov-info-grid-4">
+                <div class="ov-info-card">
+                    <div class="ov-info-label">Model Health</div>
+                    <div class="ov-info-value ov-info-value-small">{model_health_status}</div>
+                </div>
+                <div class="ov-info-card">
+                    <div class="ov-info-label">Model Version</div>
+                    <div class="ov-info-value ov-info-value-small">{model_version}</div>
+                </div>
+                <div class="ov-info-card">
+                    <div class="ov-info-label">Held-Out R²</div>
+                    <div class="ov-info-value">{f"{model_r2:.3f}" if np.isfinite(model_r2) else "N/A"}</div>
+                </div>
+                <div class="ov-info-card">
+                    <div class="ov-info-label">Peak Forecast Range</div>
+                    <div class="ov-info-value">{forecast_peak_lower:.1f}–{forecast_peak_upper:.1f} kW</div>
+                </div>
             </div>
-            <div class="ov-info-card">
-                <div class="ov-info-label">Model Version</div>
-                <div class="ov-info-value ov-info-value-small">{model_version}</div>
-            </div>
-            <div class="ov-info-card">
-                <div class="ov-info-label">Held-Out R²</div>
-                <div class="ov-info-value">{f"{model_r2:.3f}" if np.isfinite(model_r2) else "N/A"}</div>
-            </div>
-            <div class="ov-info-card">
-                <div class="ov-info-label">Peak Forecast Range</div>
-                <div class="ov-info-value">{forecast_peak_lower:.1f}–{forecast_peak_upper:.1f} kW</div>
-            </div>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
-    st.caption(
-        "Model health is based on whether held-out MAE and RMSE outperform the previous-day same-time baseline. "
-        "The forecast range is an empirical uncertainty indicator derived from held-out residuals."
-    )
+            """,
+            unsafe_allow_html=True,
+        )
+        st.caption(
+            "Model health is based on whether held-out MAE and RMSE outperform the previous-day same-time baseline. "
+            "The forecast range is an empirical uncertainty indicator derived from held-out residuals."
+        )
 
     metric_test_start = y_test.index.min().strftime("%d %b %Y")
     metric_test_end = y_test.index.max().strftime("%d %b %Y")
@@ -8214,24 +8238,6 @@ elif nav_selection == "⚙️ Model Performance":
         }}
         </style>
 
-        <div class="perf-card-grid">
-            <div class="perf-card">
-                <div class="perf-card-label">Mean Absolute Error</div>
-                <div class="perf-card-value">{mae_value}</div>
-            </div>
-            <div class="perf-card">
-                <div class="perf-card-label">Root Mean Squared Error</div>
-                <div class="perf-card-value">{rmse_value}</div>
-            </div>
-            <div class="perf-card">
-                <div class="perf-card-label">Predictions Within ±1 kW</div>
-                <div class="perf-card-value">{within_1_value}</div>
-            </div>
-            <div class="perf-card">
-                <div class="perf-card-label">Predictions Within ±3 kW</div>
-                <div class="perf-card-value">{within_3_value}</div>
-            </div>
-        </div>
         """,
         unsafe_allow_html=True,
     )
@@ -8357,7 +8363,7 @@ elif nav_selection == "⚙️ Model Performance":
         """,
         unsafe_allow_html=True,
     )
-    st.caption(f"**R² score:** {r2_value} (reported separately from the four primary indicators).")
+
 
     tbl = {
         "Analytics Architecture Signature": ["Mean Absolute Error (MAE)", "Root Mean Squared Error (RMSE)", "Breach Recall Capture Rate (TPR)", "False Alarm Ratio (FP / (TP + FP))"],
@@ -8421,6 +8427,21 @@ elif nav_selection == "⚙️ Model Performance":
     )
 
     st.caption("Evaluation uses the same held-out test observations for LSTM and baseline; the test set was not used for LSTM training.")
+    from streamlit.components.v1 import html as _conclusion_frame
+    from html import escape as _conclusion_escape
+    _conclusion = ("The saved LSTM has lower MAE and RMSE than the previous-day baseline in this historical evaluation."
+                   if mae_improvement > 0 and rmse_improvement > 0 else
+                   "The saved LSTM does not show improvement on both error metrics; review the comparison before relying on it.")
+    _recall_display = str(model_meta['metrics_xgb']['recall'])
+    _conclusion_frame('<!doctype html><html><head><meta charset="utf-8"><style>'
+        'body{margin:0;font:16px Arial,sans-serif;color:white}section{background:#17365a;padding:20px;border-radius:16px}'
+        'h2{margin:0 0 12px;font-size:23px}p{line-height:1.5;margin:8px 0}b{color:#91e5da}'
+        '</style></head><body><section><h2>Model Evaluation Conclusion</h2><p>' + _conclusion + '</p>'
+        '<p><b>Historical error tolerance:</b> ' + _conclusion_escape(within_3_value) + ' of valid predictions were within 3 kW.</p>'
+        '<p><b>Recorded breach recall:</b> ' + _conclusion_escape(_recall_display) + '.</p>'
+        '<p><b>Recommended application:</b> Exploratory demand forecasting and capacity planning, with supplementary risk checks. '
+        'These saved-model results do not establish multi-step or hybrid forecast accuracy.</p></section></body></html>', height=280, scrolling=True)
+
 
     st.subheader(
         f"Held-Out Test Analysis — {y_test.index.min():%d %b %Y} to {y_test.index.max():%d %b %Y}"
