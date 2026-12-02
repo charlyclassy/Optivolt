@@ -7373,6 +7373,7 @@ elif nav_selection == "🚗 Scenario Analysis":
             "charging and depot operating conditions. Adjust the inputs to compare peak demand, "
             "capacity utilisation and remaining headroom."
         )
+        st.caption("Planning scenarios adjust the saved LSTM baseline; they are not independently trained or validated forecasts.")
         st.markdown("**Applied planning assumptions**")
         mechanics_rows = [
             ("Fleet / charging growth", f"{scenario_growth_pct}%"),
@@ -7469,50 +7470,54 @@ elif nav_selection == "🚗 Scenario Analysis":
         )
         st.markdown(scenario_table_html, unsafe_allow_html=True)
 
-        # Optional interpretation: keep the comparison table visible by default.
-        with st.expander("Interpret these forecast results", expanded=False):
-            peak_change_pct = (scenario_peak - base_peak) / base_peak * 100 if base_peak > 0 else None
-            energy_change_pct = energy_delta / base_energy_kwh * 100 if base_energy_kwh > 0 else None
-            peak_phrase = (
-                f"{abs(peak_change_pct):.1f}% {'higher' if peak_change_pct >= 0 else 'lower'}"
-                if peak_change_pct is not None else "different"
-            )
-            energy_phrase = (
-                f"{abs(energy_change_pct):.1f}% {'more' if energy_change_pct >= 0 else 'less'}"
-                if energy_change_pct is not None else "a different amount of"
-            )
-            if scenario_breach_minutes > 0:
-                risk_text = (f"Demand is forecast at or above the warning threshold for **{_format_duration(scenario_warning_minutes)}**, "
-                             f"including **{_format_duration(scenario_breach_minutes)}** at or above grid capacity.")
-            elif scenario_warning_minutes > 0:
-                risk_text = (f"Demand is forecast at or above the warning threshold for **{_format_duration(scenario_warning_minutes)}**. "
-                             "No capacity breaches are predicted.")
-            else:
-                risk_text = "No warning periods or capacity breaches are predicted during the selected forecast period."
-            st.markdown(
-                f"**Peak demand:** The planning scenario changes peak demand from **{base_peak:.1f} kW** to **{scenario_peak:.1f} kW** ({peak_phrase}). "
-                f"The adjusted peak occurs at **{planning_peak_time:%d %b %Y, %H:%M}**.\n\n"
-                f"**Energy consumption:** Expected electricity consumption changes from **{base_energy_kwh:.1f} kWh** to **{scenario_energy_kwh:.1f} kWh** ({energy_phrase}).\n\n"
-                f"**Available headroom:** Remaining forecast headroom changes from **{base_headroom:.1f} kW** to **{scenario_headroom:.1f} kW**.\n\n"
-                f"**Capacity risk:** {risk_text}"
-            )
-            if scenario_warning_minutes > 0 or scenario_breach_minutes > 0:
-                st.caption("Durations are cumulative across the forecast period, not countdowns or necessarily continuous periods.")
-            st.caption("Planning scenarios adjust the saved LSTM baseline; they are not independently trained or validated forecasts.")
-            if scenario_breach_minutes > 0:
-                st.warning(f"**Planning action:** The adjusted scenario reaches or exceeds the configured planning capacity "
-                           f"with a forecast peak of {scenario_peak:.1f} kW. Review managed charging, peak coincidence "
-                           "and the need for additional capacity before committing to expansion.")
-            elif scenario_warning_minutes > 0:
-                st.info("**Planning action:** The adjusted forecast reaches the warning band. "
-                        "Consider staggering flexible charging and monitoring headroom during peak periods.")
-            else:
-                st.info("**Planning action:** No warning periods or capacity breaches are predicted for this scenario, "
-                        "but retain a margin for uncertainty, review historical peak-demand risk and verify capacity against measured demand before expansion.")
-            if scenario_peak < base_peak and scenario_growth_pct > 0:
-                st.warning("**Model sensitivity:** Peak demand fell despite positive fleet growth. "
-                           "This non-monotonic response warrants checking recursive LSTM stability; "
-                           "it is not evidence that growth reduces electricity demand.")
+    # Permanently visible summary, outside the methodology expander.
+    peak_pct = (scenario_peak - base_peak) / base_peak * 100 if base_peak > 0 else None
+    energy_pct = energy_delta / base_energy_kwh * 100 if base_energy_kwh > 0 else None
+    if scenario_breach_minutes > 0:
+        status, accent = 'Forecast capacity limit reached or exceeded', '#FCA5A5'
+        conclusion = f'Demand is forecast at or above the {planning_threshold:.1f} kW capacity limit for {_format_duration(scenario_breach_minutes)}.'
+        action = 'Revise the planning scenario before expansion. Consider managed charging, staggered charging or additional grid capacity.'
+    elif scenario_warning_minutes > 0:
+        status, accent = 'Within capacity — warning threshold reached', '#FFD28A'
+        conclusion = f'The combined planning conditions remain below the {planning_threshold:.1f} kW grid capacity, with no predicted breaches. Demand reaches the {warning_threshold:.1f} kW warning threshold during the forecast period.'
+        action = 'Consider staggered charging and monitor peak-demand periods. Consider phased expansion where headroom is limited.'
+    else:
+        status, accent = 'Positive forecast headroom', '#86EFAC'
+        conclusion = f'The combined planning conditions remain below the {planning_threshold:.1f} kW grid capacity, with no predicted warnings or breaches.'
+        action = 'Consider progressing the selected scenario, retaining a margin for forecast uncertainty.'
+    if cap_enabled and capped_energy_kwh > 0:
+        action += f' Arrange delivery of the {capped_energy_kwh:.2f} kWh suppressed by the load cap later or elsewhere.'
+    if shifted_beyond_horizon_kwh > 0:
+        action += f' Account for {shifted_beyond_horizon_kwh:.2f} kWh shifted beyond the forecast window.'
+    action += ' Review historical peak-demand risk and independently verify available capacity before committing to expansion.'
+    if scenario_peak < base_peak and scenario_growth_pct > 0:
+        action += ' Peak demand fell despite positive growth; review the combined charging controls and model sensitivity before relying on this result.'
+    summary_metrics = [
+        ('Peak demand change', f'{peak_pct:+.1f}%' if peak_pct is not None else f'{scenario_peak-base_peak:+.1f} kW', '#FFFFFF'),
+        ('Energy consumption change', f'{energy_pct:+.1f}%' if energy_pct is not None else f'{energy_delta:+.1f} kWh', '#FFFFFF'),
+        ('Remaining forecast headroom', f'{scenario_headroom:.1f} kW', accent),
+        ('Total time at or above warning threshold', _format_duration(scenario_warning_minutes), accent),
+    ]
+    summary_tiles = ''.join(
+        f'<div style="background:#1D4068;border-radius:12px;padding:14px;">'
+        f'<div style="color:#CBDCF0!important;font-size:15px;">{_planning_escape(label)}</div>'
+        f'<div style="color:{colour}!important;font-size:26px;font-weight:800;margin-top:5px;">{_planning_escape(value)}</div></div>'
+        for label, value, colour in summary_metrics
+    )
+    st.markdown(
+        '<div style="background:#10294B;border-radius:18px;padding:24px;margin:16px 0;color:#FFFFFF!important;">'
+        '<div style="color:#FFFFFF!important;font-size:24px;font-weight:800;">Planning Results Summary</div>'
+        f'<div style="color:{accent}!important;font-weight:700;margin:10px 0 16px;">{_planning_escape(status)}</div>'
+        '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px;">' + summary_tiles + '</div>'
+        '<div style="border-top:1px solid #496786;margin:18px 0 12px;"></div>'
+        '<div style="color:#FFFFFF!important;font-weight:700;">Overall conclusion</div>'
+        f'<div style="color:#FFFFFF!important;margin:8px 0;">{_planning_escape(conclusion)}</div>'
+        '<div style="color:#CBDCF0!important;font-size:14px;">Warning duration is cumulative across the forecast period, not a countdown.</div>'
+        '<div style="border-top:1px solid #496786;margin:18px 0 12px;"></div>'
+        '<div style="color:#8CE3DA!important;font-weight:700;">Recommended action</div>'
+        f'<div style="color:#FFFFFF!important;margin-top:8px;">{_planning_escape(action)}</div></div>',
+        unsafe_allow_html=True,
+    )
 
 elif nav_selection == "⚙️ Model Performance":
     _depot_workspace_navy_style()
