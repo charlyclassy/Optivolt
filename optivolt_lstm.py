@@ -6260,13 +6260,24 @@ elif nav_selection == "🚗 Scenario Analysis":
             st.error("Choose a forecast period greater than zero and no longer than 30 days.")
             st.stop()
         _requested_times = pd.date_range(_period_start, periods=_steps, freq=f"{SAMPLING_MINUTES}min")
-        _metric_cols = st.columns(3)
-        for _metric_col, _metric_label, _metric_value in zip(_metric_cols,
-                ("Forecast horizon", "Forecast intervals", "Interval resolution"),
-                (f"{_steps / STEPS_PER_HOUR:g} hours", f"{_steps:,}", f"{SAMPLING_MINUTES} min")):
-            with _metric_col:
-                st.metric(_metric_label, _metric_value)
-        st.caption(f"Forecast ends: {_period_end:%d %b %Y, %H:%M} (end exclusive)")
+        from streamlit.components.v1 import html as _baseline_frame
+        _hours = _steps / STEPS_PER_HOUR
+        _horizon_display = f"{_hours / 24:g} days" if _hours >= 24 and _hours % 24 == 0 else f"{_hours:g} hours"
+        _baseline_tiles = "".join(
+            f'<div class="tile"><div class="label">{label}</div><strong>{value}</strong></div>'
+            for label, value in (("Forecast duration", _horizon_display),
+                                 ("Forecast intervals", f"{_steps:,}"),
+                                 ("Interval resolution", f"{SAMPLING_MINUTES} min")))
+        _baseline_frame(
+            '<style>body{margin:0;font:16px Arial,sans-serif;color:#fff;background:#10294b}'
+            '.tiles{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}'
+            '.tile{background:#1c4068;border:1px solid #41658d;border-radius:12px;padding:14px;min-width:0}'
+            '.label{color:#d5e4f5;font-size:13px;margin-bottom:8px}strong{color:#8ce3da;font-size:24px}'
+            '.dates{color:#e5efff;line-height:1.5;margin-top:12px;font-size:14px}'
+            '</style><div class="tiles">' + _baseline_tiles + '</div>'
+            f'<div class="dates">Forecast starts: {_period_start:%d %b %Y, %H:%M}<br>'
+            f'Forecast ends: {_period_end:%d %b %Y, %H:%M} (end exclusive)</div>',
+            height=165, scrolling=True)
 
         planning_threshold = float(st.session_state["grid_limit"])
         warning_threshold = float(st.session_state["warn_threshold"])
@@ -6328,7 +6339,7 @@ elif nav_selection == "🚗 Scenario Analysis":
                         target_start=_period_start) if _steps > 288 else
                         _recursive_forecast(_model, _seed, _scalers, int(np.ceil(_steps / STEPS_PER_HOUR))))
                 _planning_cache[_planning_key] = np.asarray(_values[:_steps], dtype=float)
-                st.success(f"LSTM demand forecast generated for {_period_start:%d %b %Y %H:%M}–{_period_end:%d %b %Y %H:%M}.")
+
             except Exception as exc:
                 st.error(f"Could not generate the LSTM baseline: {exc}")
 
@@ -6346,7 +6357,7 @@ elif nav_selection == "🚗 Scenario Analysis":
             _has_model_baseline = True
             scenario_time_index = _requested_times
             base_forecast = _candidate_values
-            st.success(f"Using the saved Demand Prediction forecast for {_planning_depot} and the selected dates.")
+
         else:
             # Planning controls remain visible before inference. This is a historical
             # pattern reference, explicitly NOT an LSTM-generated forecast.
@@ -6362,7 +6373,15 @@ elif nav_selection == "🚗 Scenario Analysis":
             st.warning("Awaiting baseline forecast — generate the LSTM baseline before assessing planning changes. "
                        "The historical-pattern reference is for context only, not an LSTM prediction.")
         if _has_model_baseline:
-            st.success(f"Baseline ready · {_steps:,} forecast intervals · {_planning_depot}")
+            _baseline_origin = "Generated baseline" if _planning_key in _planning_cache else "Saved Demand Prediction forecast"
+            _baseline_frame(
+                '<style>body{margin:0;background:#10294b;font:16px Arial,sans-serif;color:#fff}'
+                '.ready{border-top:1px solid #496786;padding:12px 0;line-height:1.5}'
+                'strong{color:#86efac;font-size:20px}small{color:#d5e4f5}</style>'
+                '<div class="ready"><strong>✓ Baseline forecast ready</strong><br>'
+                f'{_esc_card(str(_planning_depot))} · {_steps:,} forecast intervals<br>'
+                f'<small>{_baseline_origin} · Model: {_esc_card(str(_planning_model_source))}<br>'
+                'Proceed to the planning conditions below.</small></div>', height=130, scrolling=True)
 
     # ------------------------------------------------------------
     # Wide-range scenario presets
@@ -6554,9 +6573,6 @@ elif nav_selection == "🚗 Scenario Analysis":
     # ------------------------------------------------------------
     # Scenario setup
     # ------------------------------------------------------------
-    if _has_model_baseline:
-        st.success(f"LSTM baseline ready · target {_planning_depot} · model {_planning_model_source} · {_steps} forecast readings. "
-                   "You can now assess the planning conditions below.")
     st.markdown("### Step 2 — Apply planning conditions")
     st.caption("Choose a preset or adjust the eight operational controls. "
                "These conditions modify the LSTM baseline; they do not retrain the model.")
