@@ -98,12 +98,9 @@ def _sign_in_user(user: dict) -> None:
     """
     st.session_state["user"] = user
     st.session_state.pop("public_view", None)
-    # Switch to the registered default route before rebuilding navigation.
-    # Both public Home and authenticated Overview use the default page hash.
-    # This avoids rerunning with a stale /sign-in or /create-account route.
-    home = st.session_state.get("_public_nav_pages", {}).get("landing")
-    if home is not None:
-        st.switch_page(home)
+    # Authentication changes the registered st.navigation() page set.
+    # Returning to the main script clears the old /sign-in or
+    # /create-account route before the authenticated navigation is built.
     st.rerun()
 
 
