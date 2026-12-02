@@ -7721,9 +7721,10 @@ elif nav_selection == "⚙️ Model Performance":
             help="Five criteria are selected by default. Choose any combination of ten."
         )
     # Final four-model comparison is archived Bexleyheath evidence only.
-    if _performance_depot == "Bexleyheath" and FINAL_METRICS_FILE.exists():
+    if _performance_depot == "Bexleyheath":
         try:
-            _cmp = pd.read_csv(FINAL_METRICS_FILE)
+            _latest_dir = Path(__file__).resolve().parent / "bexleyheath_latest"
+            _cmp = pd.read_csv(_latest_dir / "metrics.csv")
             # Never substitute the duration of a different training run. The archived
             # comparison CSV is the source of truth for this historical table.
             _required = {"Model", "Training_Time_Seconds", "MAE_kW", "RMSE_kW", "R2",
@@ -7736,10 +7737,9 @@ elif nav_selection == "⚙️ Model Performance":
                 raise ValueError("Archived comparison contains duplicate model rows")
             st.subheader("Final Model Comparison · archived experiment")
             st.caption(
-                "Historical saved comparison, not today's forecast or a currently running training job. "
-                "Training durations are read directly from model_comparison_metrics.csv. "
-                "This CSV does not contain the training date or evaluation timestamps; "
-                "those dates cannot be verified from this table alone."
+                "Latest four-model held-out experiment: 5,616 readings, 176 observed breaches at 17 kW. "
+                "These are saved one-step evaluation results, not a live or recursive forecast. "
+                "Training durations are from the supplied experiment results."
             )
             st.caption(
                 "Previous-day same-time is the operational baseline. Random Forest and XGBoost "
@@ -7754,11 +7754,12 @@ elif nav_selection == "⚙️ Model Performance":
             _show["False Alarm Ratio"] = _show["False_Alarm_Ratio"].map(lambda v: f"{100*v:.1f}%")
             _show["F1"] = _show["F1_Score"].map(lambda v: f"{100*v:.1f}%")
             _show["Balanced Accuracy"] = _show["Balanced_Accuracy"].map(lambda v: f"{100*v:.1f}%")
+            _show["Peak-demand MAE (kW)"] = _show["PeakDemandMAE_kW"].map(lambda v: f"{v:.3f}")
             _show["Training Duration (s)"] = _show["Training_Time_Seconds"].map(lambda v: f"{v:.1f}")
 
             _comparison_view = _show[
                 ["Model","Role","MAE (kW)","RMSE (kW)","R²","Breach Recall",
-                 "False Alarm Ratio","F1","Balanced Accuracy","Training Duration (s)"]
+                 "False Alarm Ratio","F1","Balanced Accuracy","Peak-demand MAE (kW)","Training Duration (s)"]
             ].copy()
 
             # Render as a custom HTML table so header and selected-model styling
@@ -7785,7 +7786,7 @@ elif nav_selection == "⚙️ Model Performance":
 
             # Metric-winner scorecard: computed from the same archived CSV as the table.
             # A light background and white text on dark winning cells keep every label readable.
-            _scorecard_models = ["Random Forest", "XGBoost", "LSTM"]
+            _scorecard_models = ["Previous-day same-time", "Random Forest", "XGBoost", "LSTM"]
             _scorecard_criteria = [
                 ("Lowest MAE", "MAE_kW", False),
                 ("Lowest RMSE", "RMSE_kW", False),
@@ -7795,6 +7796,7 @@ elif nav_selection == "⚙️ Model Performance":
                 ("Highest F1-score", "F1_Score", True),
                 ("Highest balanced accuracy", "Balanced_Accuracy", True),
                 ("Fastest training", "Training_Time_Seconds", False),
+                ("Lowest peak-demand MAE", "PeakDemandMAE_kW", False),
             ]
             _scorecard_rows = _cmp.set_index("Model")
             _scorecard_z = []
@@ -7829,7 +7831,7 @@ elif nav_selection == "⚙️ Model Performance":
             ))
             _scorecard_fig.update_layout(
                 annotations=_scorecard_annotations,
-                height=560, margin=dict(l=20, r=20, t=15, b=55),
+                height=620, margin=dict(l=20, r=20, t=15, b=55),
                 paper_bgcolor="#FFFFFF", plot_bgcolor="#FFFFFF",
                 font=dict(color="#172033", size=14),
                 xaxis=dict(title="Forecasting model", side="bottom", fixedrange=True,
@@ -7840,8 +7842,8 @@ elif nav_selection == "⚙️ Model Performance":
             st.plotly_chart(_scorecard_fig, use_container_width=True, config={"displayModeBar": False})
             st.caption(
                 "Dark blue = metric winner; pale grey = not the winner. "
-                "Winners use the unrounded saved metric values. "
-                "Training speed compares the three trained models; the non-trainable previous-day baseline is excluded. "
+                "Winners use the supplied saved metric values. "
+                "The baseline requires no training (0 s); XGBoost is the fastest fitted model. "
                 "Model selection also considers missed breaches, training cost and operational suitability."
             )
 
@@ -7850,9 +7852,9 @@ elif nav_selection == "⚙️ Model Performance":
                 <div class="ov-explanation-panel">
                     <div class="title">Why LSTM was selected</div>
                     <div class="body">
-                        LSTM led 6 of 8 evaluation criteria, including MAE, RMSE, R²,
+                        LSTM led 7 of 9 evaluation criteria, including peak-demand MAE, MAE, RMSE, R²,
                         breach recall, F1-score and balanced accuracy. Random Forest had the
-                        lowest false alarm ratio; XGBoost trained fastest in this comparison.
+                        lowest false alarm ratio; the baseline requires no training. XGBoost trained fastest among fitted models.
                     </div>
                 </div>
                 """,
@@ -7914,7 +7916,10 @@ elif nav_selection == "⚙️ Model Performance":
                        "Higher recall and lower false alarm ratio are desirable.")
 
             st.markdown("#### Held-Out Residual Distribution Across Four Approaches")
+            st.image(str(_latest_dir / "residual.png"), use_container_width=True)
+            st.caption("Latest experiment residuals (5,616 readings).")
             if FINAL_PREDICTIONS_FILE.exists():
+                st.caption("Earlier archived experiment — interactive residual chart; not the latest 5,616-reading test.")
                 _residual_df = pd.read_csv(FINAL_PREDICTIONS_FILE)
                 _pred_cols = ["actual_kw", "baseline_kw", "random_forest_kw", "xgboost_kw", "lstm_kw"]
                 if set(_pred_cols).issubset(_residual_df.columns):
@@ -8006,13 +8011,17 @@ elif nav_selection == "⚙️ Model Performance":
             st.caption("Balanced accuracy averages sensitivity and specificity, "
                        "so the relatively rare breach class is not overwhelmed by non-breach intervals.")
 
-            if FINAL_SELECTION_FILE.exists():
-                _sel = pd.read_csv(FINAL_SELECTION_FILE)
-                _wins = _sel["Winner"].value_counts()
-                w1,w2,w3 = st.columns(3)
-                w1.metric("LSTM top-ranked criteria", int(_wins.get("LSTM",0)))
-                w2.metric("Random Forest top-ranked criteria", int(_wins.get("Random Forest",0)))
-                w3.metric("XGBoost top-ranked criteria", int(_wins.get("XGBoost",0)))
+            _peak_fig = _archived_bars("Peak-demand MAE", [("PeakDemandMAE_kW", "Peak-demand MAE", "#2563EB")], "Error during observed breaches (kW)")
+            _optivolt_plotly_chart(_peak_fig, use_container_width=True)
+            _training_fig = _archived_bars("Training duration", [("Training_Time_Seconds", "Training duration", "#2563EB")], "Seconds")
+            _optivolt_plotly_chart(_training_fig, use_container_width=True)
+            st.caption("Baseline requires no fitting; XGBoost is the fastest fitted model.")
+            _wins = dict(zip(_scorecard_models, np.asarray(_scorecard_z).sum(axis=0)))
+            for _col, _name in zip(st.columns(4), _scorecard_models):
+                _col.metric(_name + " wins", int(_wins[_name]))
+            for _image, _caption in (("day.png", "Latest held-out day and absolute errors"), ("peak.png", "Latest held-out peak detail"), ("scatter.png", "Latest held-out actual versus LSTM predictions")):
+                st.image(str(_latest_dir / _image), use_container_width=True)
+                st.caption(_caption)
 
             # Supplementary archived figures use the same saved held-out rows as
             # the comparison table. No fitting or model evaluation runs on page load.
@@ -8027,17 +8036,12 @@ elif nav_selection == "⚙️ Model Performance":
                     st.markdown("#### 1. Capacity-breach confusion matrices — 17.0 kW")
                     st.caption("Same held-out observations and threshold for every model. Rows are actual status; columns are predicted status.")
                     # Full-width tabs prevent cramped labels and tiny heatmap cells.
-                    _cm_tabs = st.tabs(["Random Forest", "XGBoost", "LSTM"])
+                    _cm_tabs = st.tabs(_plot_order)
                     for _tab, _name, _field in zip(_cm_tabs,
-                            ("Random Forest", "XGBoost", "LSTM"),
-                            ("random_forest_kw", "xgboost_kw", "lstm_kw")):
+                            tuple(_plot_order),
+                            ("baseline_kw", "random_forest_kw", "xgboost_kw", "lstm_kw")):
                         with _tab:
-                            _prediction = _arch[_field].to_numpy(dtype=float)
-                            _ab, _pb = _actual >= _limit, _prediction >= _limit
-                            _tn = int((~_ab & ~_pb).sum())
-                            _fp = int((~_ab & _pb).sum())
-                            _fn = int((_ab & ~_pb).sum())
-                            _tp = int((_ab & _pb).sum())
+                            _tn, _fp, _fn, _tp = (int(_plot_cmp.loc[_name, c]) for c in ("TN", "FP", "FN", "TP"))
                             # Row-normalized shading makes the rare breach class visible.
                             _neg_total = max(1, _tn + _fp)
                             _pos_total = max(1, _fn + _tp)
@@ -8082,8 +8086,9 @@ elif nav_selection == "⚙️ Model Performance":
                                        "numbers are held-out 15-minute intervals.")
                     st.caption("LSTM detects more true breaches, although Random Forest produces slightly fewer false alarms.")
 
+                    st.caption("Earlier archived training history and full held-out trace below belong to a separate experiment; raw predictions for the latest test were not supplied.")
                     _loss_image = Path(__file__).resolve().parent / "21_lstm_training_validation_loss.png"
-                    _four_model_training_diagnostics(_cmp, archived_lstm_image=_loss_image)
+                    _four_model_training_diagnostics(pd.read_csv(FINAL_METRICS_FILE), archived_lstm_image=_loss_image)
 
                     st.markdown("#### 3. Full held-out actual vs LSTM predicted demand")
                     _pred = _arch["lstm_kw"].to_numpy(dtype=float)
@@ -8096,7 +8101,7 @@ elif nav_selection == "⚙️ Model Performance":
                         annotation_text="Planning capacity (17.0 kW)")
                     _fig.update_layout(xaxis_title="Held-out date", yaxis_title="Demand (kW)", height=440)
                     st.plotly_chart(_fig, use_container_width=True)
-                    st.caption("Complete held-out test period; not a 24-hour recursive forecast.")
+                    st.caption("Earlier archived held-out test period; not the latest 5,616-reading experiment or a 24-hour recursive forecast.")
                 else:
                     st.info("The archived held-out predictions CSV is missing required columns.")
             else:
