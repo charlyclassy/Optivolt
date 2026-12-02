@@ -26,17 +26,46 @@ def _number(record, key, fmt):
         return 'Unavailable'
 
 
+def _breach_assessment(record):
+    try:
+        tp, fn, fp = (float(record[k]) for k in ('risk_tp', 'risk_fn', 'risk_fp'))
+        cap = float(record['risk_capacity_kw'])
+        if not all(math.isfinite(n) and n >= 0 and n.is_integer() for n in (tp, fn, fp)) or not math.isfinite(cap) or cap <= 0:
+            raise ValueError('Invalid evaluation counts')
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return 'Capacity-breach detection evidence unavailable. Verify capacity independently.', '#d5e6fa'
+    suffix = f' (historical {cap:g} kW threshold).'
+    if tp + fn == 0:
+        return 'No actual breach instances in evaluation; detection sensitivity could not be assessed' + suffix, '#d5e6fa'
+    if tp == 0:
+        return 'Historical capacity breaches were not detected' + suffix + ' Use historical risk assessment and independent capacity checks.', '#ffd28a'
+    if fn or fp:
+        return 'Historical breach detection was imperfect' + suffix + ' Review missed breaches and false alerts in Model Performance.', '#ffd28a'
+    return 'All evaluated breach instances detected without false alerts' + suffix + ' Verify future capacity independently.', '#86efac'
+
+
 def render_reliability(long, base, risk, indirect, hours):
     # Require matching combined evidence for counts and metrics.
     record = risk if base and risk else {}
     mae = _number(record,'test_mae_kw','.2f')
     points = _number(record,'risk_evaluated_points',',.0f')
     windows = _number(record,'test_windows',',.0f')
-    status = 'Matching historical evaluation unavailable' if not record else 'Historical evaluation recorded — exploratory forecasting'
-    note = 'Peak-demand detection is limited; use historical risk assessment and independent checks for capacity decisions.'
-    scope = 'Raw LSTM historical evaluation (not hybrid validation)' if indirect else 'Historical evaluation against observed electricity demand'
-    body='<div class="sub">'+escape(scope)+'</div><div class="grid">'+_metric('Average prediction error (MAE)',mae+' kW' if mae!='Unavailable' else mae)+_metric('Evaluated predictions',points)+_metric('Evaluation horizon','30 days' if long else '72 hours')+_metric('Evaluation windows',windows)+'</div><hr><strong>'+escape(status)+'</strong><div class="note">'+escape(note)+'</div><div class="sub">Full metrics: Model Performance.</div>'
-    _render(('LSTM 2' if long else 'LSTM 1')+' · Forecast Reliability',body,365)
+    scope = 'Historical evaluation against observed electricity demand'
+    if all(v != 'Unavailable' for v in (mae, points, windows)):
+        evidence = f'The model has undergone historical evaluation across {windows} forecasting windows, covering {points} predictions, with an average absolute prediction error of {mae} kW.'
+    else:
+        evidence = 'Matching historical evaluation figures are incomplete or unavailable.'
+    application = ('Supports long-term electricity demand forecasting, fleet growth scenario analysis and exploratory capacity planning.' if long else 'Supports short-term electricity demand forecasting and exploratory operational planning.')
+    if indirect:
+        scope = 'Historical LSTM evaluation against observed electricity demand (LSTM component only)'
+    body = ('<div class="sub">'+escape(scope)+'</div><div class="grid">'
+            +_metric('Average prediction error (MAE)',mae+' kW' if mae!='Unavailable' else mae)
+            +_metric('Evaluated predictions',points)+_metric('Evaluation horizon','30 days' if long else '72 hours')
+            +_metric('Evaluation windows',windows)+'</div><hr>'
+            +'<strong style="color:#8ce3da">Historical forecasting evidence</strong>'
+            +'<p>'+escape(evidence)+'</p><hr>'
+            +'<strong style="color:#8ce3da">Forecasting application</strong><p>'+escape(application)+'</p>')
+    _render(('LSTM 2' if long else 'LSTM 1')+' · Forecast Reliability',body,460 if indirect else 440)
 
 
 def render_outlook(name, peak, capacity, risk, method):
@@ -46,20 +75,12 @@ def render_outlook(name, peak, capacity, risk, method):
     color='#ffd28a' if peak>=capacity*.8 else '#86efac'
     status='Forecast reaches or exceeds planning capacity' if peak>=capacity else 'Forecast approaches planning capacity' if peak>=capacity*.8 else 'Forecast demand within planning capacity'
     risk = risk or {}
-    def display_kw(value):
-        try:
-            value = float(value)
-            return f'{value:.2f} kW' if math.isfinite(value) else 'Unavailable'
-        except (TypeError, ValueError):
-            return 'Unavailable'
+    observed = risk.get('observed_peak_kw')
     profile = risk.get('peak_kw')
-    profile_color = '#ffd28a' if profile is not None and profile >= capacity else '#ffffff'
-    historical_metrics = '<div class="grid">'+_metric('Historical 95th-percentile peak',display_kw(profile),profile_color)+_metric('Historical assessment coverage',f"{risk.get('supported',0):,}/{risk.get('total',0):,} intervals")+'</div>'
-    if profile is not None and profile >= capacity:
-        historical_metrics += '<div class="sub">Historical profile exceeds planning capacity by '+display_kw(profile-capacity)+'.</div>'
+    historical_metrics = '<div class="grid">'+_metric('Historical observed peak',f'{observed:.2f} kW' if observed is not None else 'Unavailable')+_metric('Historical 95th-percentile peak',f'{profile:.2f} kW' if profile is not None else 'Unavailable')+'</div>'
     if not risk.get('available'):
         note='Historical profile unavailable; no assurance of capacity safety.'
     else:
-        note=('Potential historical peak-demand risk indicated. ' if risk['flagged'] else 'No threshold exceedance in supported historical profile slots. ')+'Review before fleet expansion.'
+        note=('Potential historical peak-demand risk indicated. ' if risk['flagged'] else 'No threshold exceedance in supported historical profile slots. ')+f"Coverage: {risk['supported']:,}/{risk['total']:,} forecast intervals. Review before fleet expansion."
     body=f'<strong style="color:{color}">{status}</strong><div class="grid">'+_metric('Forecast headroom',f'{headroom:.2f} kW',color)+_metric('Spare forecast capacity',f'{spare:.1f}%',color)+_metric('Forecast peak',f'{peak:.2f} kW')+_metric('Planning capacity',f'{capacity:.2f} kW')+f'</div><div class="bar"><div style="width:{max(0,min(100,utilisation)):.2f}%;height:100%;background:{color}"></div></div><hr><strong>Supplementary historical risk assessment</strong>{historical_metrics}<div class="note">{escape(note)}</div><hr><div class="sub">Forecasting method: {escape(method)} · Automatic selection</div><div class="sub">Forecast headroom is indicative, not guaranteed spare capacity.</div>'
-    _render(name+' – Capacity Outlook',body,570)
+    _render(name+' – Capacity Outlook',body,490)
