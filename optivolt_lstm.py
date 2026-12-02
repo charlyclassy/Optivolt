@@ -6096,6 +6096,14 @@ elif nav_selection == "🚗 Scenario Analysis":
     # Forecast dates are independently editable, but default to the last period
     # selected in Demand Prediction when it is available.
     _planning_depot = st.session_state.get("current_depot")
+    # Read the same saved thresholds as Demand Prediction, not a forecast snapshot.
+    from depot_updates import configured_thresholds as _configured_thresholds
+    try:
+        st.session_state["grid_limit"], st.session_state["warn_threshold"] = _configured_thresholds(_planning_depot)
+    except (ValueError, OSError) as exc:
+        st.error(f"Check Depot Setup: {exc}")
+        st.stop()
+
     try:
         import forecast_results_store as _planning_forecast_store
         _planning_payload = _planning_forecast_store.load(_planning_depot) if _planning_depot else None
@@ -6499,6 +6507,8 @@ elif nav_selection == "🚗 Scenario Analysis":
     for _key, _default in scenario_state_defaults.items():
         if _key not in st.session_state:
             st.session_state[_key] = _default
+
+    st.session_state["scenario_load_cap_kw"] = max(0.1, min(float(st.session_state["scenario_load_cap_kw"]), planning_threshold))
 
     def _apply_scenario_preset():
         selected = st.session_state.get("scenario_preset_selector", "Current operations")

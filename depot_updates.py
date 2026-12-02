@@ -116,6 +116,35 @@ def _save_registry(d):
     temp.write_text(json.dumps(d,indent=2),encoding='utf8')
     temp.replace(path)
 
+def configured_thresholds(name):
+    """One organisation-scoped source for operational capacity and warning."""
+    info = registry().get(name, {})
+    path = depot_dir(name) / 'planning_thresholds.json'
+    try:
+        saved = json.loads(path.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        saved = {}
+    # Existing registry values remain valid for uploaded depots.
+    override = st.session_state.get('depot_threshold_overrides', {}).get(name, {})
+    record = {**info, **override, **saved}
+    cap = float(record.get('capacity_kw', BUILTIN.get(name, 17.)))
+    warn = float(record.get('warning_kw', round(cap * .8, 1)))
+    if not np.isfinite(cap) or cap <= 0 or not np.isfinite(warn) or not 0 <= warn <= cap:
+        raise ValueError(f'Invalid configured thresholds for {name}. Review Depot Setup.')
+    return cap, warn
+
+
+def save_configured_thresholds(name, capacity, warning):
+    capacity, warning = float(capacity), float(warning)
+    if not np.isfinite(capacity) or not np.isfinite(warning) or capacity <= 0 or not 0 <= warning <= capacity:
+        raise ValueError('Warning must be between zero and the positive grid capacity.')
+    path = depot_dir(name) / 'planning_thresholds.json'
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp = path.with_suffix('.tmp')
+    temp.write_text(json.dumps({'capacity_kw': capacity, 'warning_kw': warning}), encoding='utf-8')
+    temp.replace(path)
+
+
 def _builtin_file(name):
     return ROOT / f"UKPN_OptimisePrime_{name.replace(' ','_')}.csv"
 
@@ -580,12 +609,17 @@ def _render_capacity_setup(selected=None):
     info=registry().get(name,{})
     overrides=st.session_state.get('depot_threshold_overrides',{})
     ov=overrides.get(name,{})
-    cap=float(info.get('capacity_kw',ov.get('capacity_kw',BUILTIN.get(name,17.))))
+    cap, configured_warning = configured_thresholds(name)
     cap_value=st.number_input('Grid capacity (kW)',min_value=0.1,value=cap,step=1.,key=f'cfg_cap_{_slug(name)}')
-    warning=st.number_input('Warning threshold (kW)',min_value=0.,value=float(ov.get('warning_kw',info.get('warning_kw',round(cap*.8,1)))),step=1.,key=f'cfg_warn_{_slug(name)}')
+    warning=st.number_input('Warning threshold (kW)',min_value=0.,value=configured_warning,step=1.,key=f'cfg_warn_{_slug(name)}')
     if st.button('Save depot configuration',type='primary'):
         if warning>cap_value:st.error('Warning threshold cannot exceed grid capacity.')
         else:
+            try:
+                save_configured_thresholds(name, cap_value, warning)
+            except (OSError, ValueError) as exc:
+                st.error(f'Unable to save depot configuration: {exc}')
+                return
             overrides=dict(overrides);overrides[name]={'capacity_kw':cap_value,'warning_kw':warning}
             st.session_state['depot_threshold_overrides']=overrides
             reg=registry()
@@ -1218,9 +1252,9 @@ def render_fast_forecast(name):
                                  index=4, format_func=lambda h: f'{h // 24} days' if h >= 168 else f'{h} hours',
                                  key=horizon_key, on_change=_on_horizon_change)
         with b:
-            capacity = st.number_input('Grid capacity (kW)', min_value=.1,
-                                       value=float(v.get('capacity_kw', BUILTIN.get(name, 17.))),
-                                       step=1., key=f'fast_grid_{_slug(name)}')
+            capacity, warning_threshold = configured_thresholds(name)
+            st.metric('Grid capacity (kW)', f'{capacity:g}')
+            st.caption(f'Warning threshold: {warning_threshold:g} kW · Edit in Depot Setup.')
 
         import long_term_lstm
         long_term_ready = long_term_lstm.model_available(name)
@@ -1312,7 +1346,7 @@ def render_fast_forecast(name):
     settings_signature = (
         name, int(hours), bool(scenario), str(future_date),
         int(growth_pct) if scenario else None,
-        float(capacity), model_revision(name), dataset_revision(name),
+        model_revision(name), dataset_revision(name),
     )
     with st.container(border=True):
         st.caption('Run the selected forecast using the configured depot and saved model.')
@@ -1395,7 +1429,7 @@ def render_fast_forecast(name):
 
         peak = float(pred.max())
         breaches = pred >= capacity
-        warnings = pred >= capacity * 0.8
+        warnings = pred >= warning_threshold
         energy_kwh = float(pred.sum() * 0.25)
         peak_time = pred.idxmax()
         excess_kw = max(0.0, peak - capacity)
@@ -1424,7 +1458,7 @@ def render_fast_forecast(name):
         actual_method = ('LSTM 2 · direct 30-day' if _long else
                          'LSTM 1 + historical profile · hybrid' if hours > 72 else
                          'LSTM 1 · historical-pattern input' if scenario else 'LSTM 1 · recursive')
-        render_outlook(name, peak, capacity, risk, actual_method)
+        render_outlook(name, peak, capacity, risk, actual_method, warning_threshold=warning_threshold)
         cards([('Total electricity expected to be used', f'{energy_kwh:,.1f} kWh'),
                ('Predicted breach duration', f'{breach_hours:g} hours'),
                ('Busiest predicted time', peak_time.strftime('%d %b %H:%M'))])
@@ -1442,8 +1476,8 @@ def render_fast_forecast(name):
             name='Grid capacity', mode='lines', line=dict(color='#B91C1C', width=2.5, dash='dash'),
             hoverinfo='skip'))
         fig.add_trace(go.Scatter(
-            x=[pred.index[0], pred.index[-1]], y=[capacity * 0.8, capacity * 0.8],
-            name='80% capacity warning', mode='lines', line=dict(color='#92400E', width=2.5, dash='dot'),
+            x=[pred.index[0], pred.index[-1]], y=[warning_threshold, warning_threshold],
+            name='Configured warning threshold', mode='lines', line=dict(color='#92400E', width=2.5, dash='dot'),
             hoverinfo='skip'))
         fig.update_layout(
             title=dict(text='Future demand prediction' if scenario else 'LSTM forecast after last observed interval',
@@ -1466,6 +1500,7 @@ def render_fast_forecast(name):
             'timestamp': pred.index, 'predicted_demand_kw': pred.values,
             'prediction_type': ['LSTM_2_direct' if method.startswith('Dedicated') else ('LSTM_1' if i < 72 * 4 else 'historical_profile') for i in range(len(pred))],
             'grid_capacity_kw': capacity,
+            'warning_threshold_kw': warning_threshold,
             'grid_headroom_kw': capacity - pred.values,
             'capacity_exceeded': pred.values >= capacity,
         })

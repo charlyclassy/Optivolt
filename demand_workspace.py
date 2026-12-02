@@ -59,7 +59,10 @@ def render(selected=None):
                     _ref = _reference_reader(_snapshot) if callable(_reference_reader) else None
                     _col1, _col2, _col3 = st.columns(3)
                     _col1.metric('Saved LSTM peak', f'{max(_series):.2f} kW')
-                    _col2.metric('Forecast grid limit', f"{float(_snapshot['capacity_kw']):.2f} kW")
+                    _current_capacity, _current_warning = dep.configured_thresholds(depot)
+                    _col2.metric('Current configured grid limit', f'{_current_capacity:.2f} kW')
+                    if float(_snapshot['capacity_kw']) != _current_capacity:
+                        st.caption('Saved forecast used a previous capacity setting; regenerate to refresh the shared snapshot.')
                     _col3.metric('Forecast readings', f'{len(_series):,}')
                     render_card('Shared LSTM forecast reference', f'{depot} · {_snapshot["model"]}. This saved prediction is the common baseline for Planning, System Alerts and Reports.', tone='blue', reference=_ref)
                     _status_reader = getattr(_ov_forecast_store, 'last_save_status', None)
