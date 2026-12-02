@@ -7918,34 +7918,6 @@ elif nav_selection == "⚙️ Model Performance":
             st.markdown("#### Held-Out Residual Distribution Across Four Approaches")
             st.image(str(_latest_dir / "residual.png"), use_container_width=True)
             st.caption("Latest experiment residuals (5,616 readings).")
-            if FINAL_PREDICTIONS_FILE.exists():
-                st.caption("Earlier archived experiment — interactive residual chart; not the latest 5,616-reading test.")
-                _residual_df = pd.read_csv(FINAL_PREDICTIONS_FILE)
-                _pred_cols = ["actual_kw", "baseline_kw", "random_forest_kw", "xgboost_kw", "lstm_kw"]
-                if set(_pred_cols).issubset(_residual_df.columns):
-                    _residual_df = _residual_df.dropna(subset=_pred_cols)
-                    _residual_fig = go.Figure()
-                    for _label, _column, _color in zip(
-                        _plot_labels, _pred_cols[1:], _plot_colors):
-                        _res = (_residual_df["actual_kw"] - _residual_df[_column]).to_numpy(dtype=float)
-                        _residual_fig.add_trace(go.Box(
-                            y=_res, name=_label, boxpoints=False,
-                            marker_color=_color, line=dict(color=_color, width=2),
-                            hovertemplate="Residual: %{y:.3f} kW<extra>"+_label+"</extra>"))
-                    _residual_fig.update_layout(**_chart_layout,
-                        title="Held-out residuals (actual − predicted)",
-                        yaxis_title="Residual (kW)", showlegend=False)
-                    _residual_fig.add_hline(y=0, line_dash="dash", line_color="#334155")
-                    _residual_fig.update_yaxes(gridcolor="#E2E8F0")
-                    _optivolt_plotly_chart(_residual_fig, use_container_width=True)
-                    st.caption("Each box uses all available paired held-out residuals; outlier points "
-                               "are hidden for readability, but still contribute to the data. "
-                               "Boxes show the middle 50% of errors; whiskers follow the standard "
-                               "1.5×IQR rule. Hover for values. Residual = actual − predicted.")
-                else:
-                    st.info("The archived prediction file does not contain all four prediction columns.")
-            else:
-                st.info("The archived prediction file is unavailable; residual box plots cannot be reconstructed from summary metrics.")
 
             st.markdown("#### Additional Four-Model Performance Comparisons")
             _r2_fig = _archived_bars(
