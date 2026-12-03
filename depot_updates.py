@@ -1013,10 +1013,21 @@ def render_upload(default_mode=None, embedded=False, selected=None):
                     ['LSTM 1 — Short-term forecasting', 'LSTM 2 — Long-term forecasting', 'Train both models'],
                     key=f'training_model_family_{_slug(name)}',
                     help='LSTM 1 predicts the next 15-minute reading. LSTM 2 uses a separate direct 30-day architecture.')
-                short_training_selected = training_model.startswith('LSTM 1')
-                if not short_training_selected:
-                    st.warning('Long-term training is not yet implemented in this application. Existing saved LSTM 2 models remain available for forecasting. Select LSTM 1 to train a new candidate.')
-                else:
+                short_training_selected = not training_model.startswith('LSTM 2')
+                long_training_selected = not training_model.startswith('LSTM 1')
+                if long_training_selected:
+                    import long_term_lstm as lt
+                    _, dates, _, _, counts = lt.prepare(_regular(merged))
+                    st.caption(f'LSTM 2: {len(dates)} consecutive complete days · training / validation / test windows: {counts[0]} / {counts[1]} / {counts[2]}. Each partition needs at least 10 windows; approximately 260 continuous days are required.')
+                    long_ready = min(counts) >= 10
+                    if not long_ready: st.warning('Upload more consecutive complete days to train LSTM 2 without overlapping target partitions.')
+                    long_epochs = st.number_input('LSTM 2 maximum epochs',1,60,8,key='long_epochs_'+_slug(name))
+                    long_confirm = st.checkbox('Train and preserve existing LSTM 2 versions',key='long_confirm_'+_slug(name))
+                    if not short_training_selected and st.button('Train LSTM 2',disabled=not(long_ready and long_confirm),type='primary'):
+                        result=lt.train(name,_regular(merged),capacity,int(long_epochs),st.progress(0.))
+                        save_data(name,merged,capacity)
+                        st.success('LSTM 2 '+result['version']+' saved. Activate below.')
+                if short_training_selected:
                     st.caption('Short-term LSTM · 96 historical readings · next 15-minute target · chronological 70/15/15 split.')
                 if short_training_selected:
                     minimum_rows = st.slider('Minimum eligible training observations', min_value=1000, max_value=200000,
@@ -1044,7 +1055,7 @@ def render_upload(default_mode=None, embedded=False, selected=None):
                         if readiness['detail']: st.caption(readiness['detail'])
                     epochs=st.number_input('Maximum training epochs',min_value=1,max_value=60,value=8,step=1)
                     confirm=st.checkbox('I want to train a new model and preserve all existing versions')
-                    if st.button('Train new LSTM model',disabled=(not short_training_selected or not confirm or not readiness['ready']),type='primary'):
+                    if st.button('Train both models' if long_training_selected else 'Train new LSTM model',disabled=(not confirm or not readiness['ready'] or (long_training_selected and not (long_ready and long_confirm))),type='primary'):
                         if not readiness['ready']:
                             st.error(f'At least {minimum_rows:,} eligible training observations are required.')
                         else:
@@ -1055,6 +1066,9 @@ def render_upload(default_mode=None, embedded=False, selected=None):
                             save_data(name,merged,capacity)
                             st.session_state[f'candidate_{_slug(name)}']=result
                             st.success(f"New model {result['version'].upper()} saved successfully. It is NOT active yet.")
+                            if long_training_selected:
+                                lt.train(name,_regular(merged),capacity,int(long_epochs),st.progress(0.))
+                                st.success('LSTM 2 candidate saved. Activate below.')
                 new_model=st.session_state.get(f'candidate_{_slug(name)}')
                 if new_model and short_training_selected:
                     st.markdown(f"#### New model {new_model['version'].upper()} — held-out evaluation")
@@ -1113,6 +1127,9 @@ def render_upload(default_mode=None, embedded=False, selected=None):
                                    mime='application/zip',key=f'download_backup_{_slug(name)}')
         else:
             st.info('New depot has no saved model yet. Upload data and train a new model before activation.')
+
+    import long_term_lstm as lt
+    lt.render_versions(name)
 
 @st.cache_resource(show_spinner=False,max_entries=16)
 def _cached_active_model(name, revision):
@@ -1318,16 +1335,17 @@ def render_fast_forecast(name):
                     data_ready = True
         except (ValueError, OSError, KeyError, TypeError):
             pass
-        ready = data_ready and model_ready
-        status = 'Short-term prerequisites available' if ready else 'Model or data preparation required'
+        import long_term_lstm as lt
+        ready = data_ready and (model_ready or lt.model_available(name))
+        status = 'Forecasting prerequisites available' if ready else 'Model or data preparation required'
         detail = ('Choose a forecast horizon below. Additional history may be required for extended forecasts.' if ready else
                   'Open Depot Setup, choose Add / Update Depot Data & Model, select this depot and activate an existing saved model. Train a candidate only if none is available.' if not model_ready else
                   'Upload or correct historical observations in Depot Setup before forecasting.')
         rows = [('Historical readings', f'{count:,} regularised readings'),
                 ('Short-term input check', 'Passed' if data_ready else 'Needs attention'),
-                ('Saved LSTM 1 and scaler', 'Available' if model_ready else 'Not available')]
+                ('Saved LSTM 1 and scaler', 'Available' if model_ready else 'Not available'), ('Saved LSTM 2', 'Available' if lt.model_available(name) else 'Not available')]
         cells = ''.join('<div class="tile"><small>'+html.escape(k)+'</small><strong>'+html.escape(val)+'</strong></div>' for k,val in rows)
-        readiness_frame('<!doctype html><html><head><style>body{margin:0;font:15px/1.4 Arial,sans-serif;color:white}.panel{background:#102b4d;border-radius:15px;padding:18px;box-sizing:border-box}h2{color:#91e5dd;margin:0 0 5px;font-size:21px}.tiles{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:9px;margin:12px 0}.tile{background:#214465;padding:12px;border-radius:9px}small,strong{display:block}small{color:#bdebe8}strong{margin-top:5px}p{margin:8px 0 0;color:#e5efff}</style></head><body><div class="panel"><h2>Depot Model Readiness</h2>'+html.escape(str(name))+' · '+html.escape(status)+'<div class="tiles">'+cells+'</div><p>'+html.escape(detail)+'</p></div></body></html>', height=245, scrolling=True)
+        readiness_frame('<!doctype html><html><head><style>body{margin:0;font:15px/1.4 Arial,sans-serif;color:white}.panel{background:#102b4d;border-radius:15px;padding:18px;box-sizing:border-box}h2{color:#91e5dd;margin:0 0 5px;font-size:21px}.tiles{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:9px;margin:12px 0}.tile{background:#214465;padding:12px;border-radius:9px}small,strong{display:block}small{color:#bdebe8}strong{margin-top:5px}p{margin:8px 0 0;color:#e5efff}</style></head><body><div class="panel"><h2>Depot Model Readiness</h2>'+html.escape(str(name))+' · '+html.escape(status)+'<div class="tiles">'+cells+'</div><p>'+html.escape(detail)+'</p></div></body></html>', height=340, scrolling=True)
         if not ready:
             if st.button('Go to Depot Setup', type='primary', use_container_width=True, key=f'readiness_setup_{_slug(name)}'):
                 destination = st.session_state.get('_optivolt_pages_by_section', {}).get('🏢 Depots Setup')
@@ -1483,7 +1501,7 @@ def render_fast_forecast(name):
     settings_signature = (
         name, int(hours), bool(scenario), str(future_date),
         int(growth_pct) if scenario else None,
-        float(capacity), model_revision(name), dataset_revision(name),
+        float(capacity), model_revision(name), dataset_revision(name), long_term_lstm.artifact_revision(name),
     )
     with st.container(border=True):
         st.caption('Run the selected forecast using the configured depot and saved model.')
@@ -1552,8 +1570,8 @@ def render_fast_forecast(name):
                 'LSTM 2 · 30-day forecast' if method.startswith('Dedicated')
                 else ('LSTM 1 · hybrid forecast' if hours > 72
                       else 'LSTM 1 · short-term forecast'),
-                model_version=('LSTM 2' if method.startswith('Dedicated') else registry().get(name, {}).get('active', 'original')),
-                model_revision=model_revision(name), dataset_revision=dataset_revision(name),
+                model_version=(long_term_lstm.active_version(name) if method.startswith('Dedicated') else registry().get(name, {}).get('active', 'original')),
+                model_revision=(long_term_lstm.artifact_revision(name) if method.startswith('Dedicated') else model_revision(name)), dataset_revision=dataset_revision(name),
             )
             _saved_again = forecast_results_store.load(name)
             if _saved_again is None or forecast_results_store.forecast_reference(_saved_again) != forecast_results_store.forecast_reference(_saved_payload):

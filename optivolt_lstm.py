@@ -3812,7 +3812,11 @@ if (st.session_state.get("_optivolt_requested_section") == "⚙️ Model Perform
     try:
         _record = _perf_dep.registry().get(_target, {})
         _active = _record.get("active", "Not activated")
-        _versions = _perf_dep.available_versions(_target)
+        import long_term_lstm as _perf_long
+        _family = st.radio("Forecasting model", ["LSTM 1", "LSTM 2"], horizontal=True, key=f"perf_family_{_target}")
+        _is_long = _family == "LSTM 2"
+        if _is_long: _active = _perf_long.active_version(_target)
+        _versions = _perf_long.evaluation_versions(_target) if _is_long else _perf_dep.available_versions(_target)
         _cap, _warn = _perf_dep.configured_thresholds(_target)
         st.caption(f"Selected depot: {_target} · Active model: {_active} · Current planning threshold: {_cap:g} kW")
         if not _versions:
@@ -3820,8 +3824,8 @@ if (st.session_state.get("_optivolt_requested_section") == "⚙️ Model Perform
             st.stop()
         _version = st.selectbox("Saved evaluation version", _versions,
             index=_versions.index(_active) if _active in _versions else 0,
-            key=f"registered_performance_version_{_target}")
-        _meta_path = _perf_dep.depot_dir(_target) / "versions" / _version / "metadata.json"
+            key=f"registered_performance_version_{_target}_{_family}")
+        _meta_path = _perf_dep.depot_dir(_target) / ("long_versions" if _is_long else "versions") / _version / "metadata.json"
         if not _meta_path.is_file():
             st.info("No saved held-out evaluation metadata is available for this model version.")
             st.stop()
@@ -3829,16 +3833,16 @@ if (st.session_state.get("_optivolt_requested_section") == "⚙️ Model Perform
         if _meta.get("depot") != _target or not _meta.get("candidate_metrics"):
             st.warning("Verified evaluation results for this depot and version are unavailable.")
             st.stop()
-        _rows = [{"Model": f"LSTM {_version}", **_meta["candidate_metrics"]}]
+        _rows = [{"Model": f"{_family} {_version}", **_meta["candidate_metrics"]}]
         for _label, _key in [("Previous active model", "previous_active_metrics"),
-                             ("Previous-day baseline", "previous_day_baseline_metrics")]:
+                             ("30-day persistence" if _is_long else "Previous-day baseline", "baseline_metrics" if _is_long else "previous_day_baseline_metrics")]:
             if _meta.get(_key):
                 _rows.append({"Model": _label, **_meta[_key]})
         _results = pd.DataFrame(_rows)
         st.markdown("### Saved held-out evaluation results")
         st.caption("Recorded at training time; changing the current capacity does not recalculate these saved breach metrics. No retraining occurs on this page.")
         _candidate = _meta["candidate_metrics"]
-        _baseline = _meta.get("previous_day_baseline_metrics") or {}
+        _baseline = _meta.get("baseline_metrics" if _is_long else "previous_day_baseline_metrics") or {}
         def _saved_number(record, key):
             try:
                 v = float(record.get(key))
@@ -3846,7 +3850,7 @@ if (st.session_state.get("_optivolt_requested_section") == "⚙️ Model Perform
             except (TypeError, ValueError):
                 return None
         _tiles = []
-        _criteria = [("MAE (kW)", "MAE", " kW", False), ("RMSE (kW)", "RMSE", " kW", False), ("R²", "R²", "", True), ("Breach recall (%)", "Breach recall", "%", True), ("False alarm ratio (%)", "False alarm ratio", "%", False), ("F1-score", "F1-score", "", True)]
+        _criteria = [("MAE (kW)", "MAE", " kW", False), ("RMSE (kW)", "RMSE", " kW", False), ("R²", "R²", "", True), ("Breach recall (%)", "Breach recall", "%", True), ("False alarm ratio (%)", "False alarm ratio", "%", False), ("F1-score", "F1-score", "", True), ("Balanced accuracy (%)", "Balanced accuracy", "%", True), ("Peak-demand MAE (kW)", "Peak-demand MAE", " kW", False), ("Training duration (s)", "Training duration", " s", False)]
         for _metric, _label, _unit, _higher in _criteria:
             _v = _saved_number(_candidate, _metric)
             _base = _saved_number(_baseline, _metric)
@@ -3857,13 +3861,13 @@ if (st.session_state.get("_optivolt_requested_section") == "⚙️ Model Perform
                 _change = 100 * (_base - _v) / _base
                 _detail += f" · {abs(_change):.1f}% {'lower' if _change >= 0 else 'higher'} error"
             _tiles.append((_label, _value, _detail))
-        _registered_card_grid("Held-out model evaluation", f"{_target} · Saved LSTM {_version} · One-step prediction", _tiles, performance=True)
+        _registered_card_grid("Held-out model evaluation", f"{_target} · {_family} {_version} · " + ("Direct 30-day prediction" if _is_long else "One-step prediction"), _tiles, performance=True)
         st.markdown("#### Model comparison scorecard")
         _score = _results.set_index("Model").T.reset_index().rename(columns={"index":"Evaluation criterion"})
         st.dataframe(_score, hide_index=True, use_container_width=True, height=min(650, 38*(len(_score)+1)))
         st.markdown("#### Model comparison charts")
         with st.expander("Detailed model comparison charts", expanded=False):
-            _chart_metrics = [m for m in ("MAE (kW)", "RMSE (kW)", "R²", "Breach recall (%)", "False alarm ratio (%)") if m in _results and _results[m].notna().any()]
+            _chart_metrics = [m for m in ("MAE (kW)", "RMSE (kW)", "R²", "Breach recall (%)", "False alarm ratio (%)", "F1-score", "Balanced accuracy (%)", "Peak-demand MAE (kW)", "Training duration (s)") if m in _results and _results[m].notna().any()]
             for _start in range(0, len(_chart_metrics), 2):
                 for _col, _metric in zip(st.columns(2), _chart_metrics[_start:_start+2]):
                     with _col:
@@ -3873,7 +3877,10 @@ if (st.session_state.get("_optivolt_requested_section") == "⚙️ Model Perform
                         _fig = go.Figure(go.Bar(x=_plot["Model"], y=_plot[_metric], marker_color=["#0F827F" if str(n).startswith("LSTM ") else "#64748B" if n == "Previous-day baseline" else "#2563EB" for n in _plot["Model"]], text=[f"{v:.3g}" for v in _plot[_metric]], textposition="outside", cliponaxis=False))
                         _fig.update_layout(title=_metric, height=300, margin=dict(l=45,r=20,t=55,b=65), paper_bgcolor="#FFFFFF", plot_bgcolor="#FFFFFF", font=dict(color="#172033"), yaxis=dict(rangemode="tozero",gridcolor="#E2E8F0"), xaxis=dict(tickfont=dict(size=11)))
                         st.plotly_chart(_fig, use_container_width=True, config={"displayModeBar":False})
-        st.caption("These are saved one-step evaluation results, not validated multi-day forecasts. Baseline coverage may differ; see observation counts. Peak-demand MAE and training duration are not recorded in this metadata.")
+        if _is_long:
+            st.caption(f"Direct 30-day held-out evaluation · {_meta.get('test_windows', 'Unknown')} test windows. Overlapping windows count forecast instances, not unique readings. Peak-demand MAE uses actual intervals at or above the training capacity. Missing metrics are not inferred.")
+        else:
+            st.caption("Saved one-step evaluation results, not validated multi-day forecasts. Missing metrics are not inferred.")
     except Exception as _exc:
         st.error(f"Model Performance unavailable for {_target}: {_exc}")
     st.stop()
@@ -4097,8 +4104,9 @@ try:
                     _optivolt_info_cards([("SELECTED DEPOT", _depot),
                         ("HISTORICAL READINGS", f"{len(_observations):,}"),
                         ("GRID CAPACITY", f"{_cap:.1f} kW"),
-                        ("MODEL STATUS", "Active saved model" if _planning_registered and all(p.is_file() for p in _planning_dep.active_paths(_depot)) else "Source required")])
-                    _native = _planning_registered and all(p.is_file() for p in _planning_dep.active_paths(_depot))
+                        ("MODEL STATUS", "See saved baseline" if _planning_registered else "Source required")])
+                    import long_term_lstm as _planning_long
+                    _native = _planning_registered and (all(p.is_file() for p in _planning_dep.active_paths(_depot)) or _planning_long.model_available(_depot))
                     if _planning_registered and not _native:
                         st.warning("No active saved LSTM is available for this depot. Activate a compatible model in Depot Setup before planning.")
                         st.stop()
@@ -4122,7 +4130,9 @@ try:
                             _payload = _shared_store.load(_depot)
                             if not _payload:
                                 raise ValueError("No saved forecast exists for this depot.")
-                            if (_payload.get("model_revision") != list(_planning_dep.model_revision(_depot))
+                            _long_baseline = str(_payload.get("model", "")).startswith("LSTM 2")
+                            _baseline_revision = _planning_long.artifact_revision(_depot) if _long_baseline else _planning_dep.model_revision(_depot)
+                            if (_payload.get("model_revision") != list(_baseline_revision)
                                     or _payload.get("dataset_revision") != list(_planning_dep.dataset_revision(_depot))):
                                 raise ValueError("The saved forecast predates this model or data revision, or has no revision metadata.")
                             _times = pd.DatetimeIndex(pd.to_datetime(_payload["timestamps"], errors="raise"))
@@ -4134,7 +4144,7 @@ try:
                             _hours = len(_times) * SAMPLING_MINUTES / 60
                             _ref = _shared_store.forecast_reference(_payload)
                             _shared_result = {"depot": _depot, "source": _source, "hours": _hours,
-                                "future_start": str(_future_start), "source_artifacts": _planning_dep.model_revision(_depot),
+                                "future_start": str(_future_start), "source_artifacts": _baseline_revision,
                                 "times": _times, "values": _values, "history_end": str(_observations.index.max()),
                                 "history_fingerprint": hashlib.sha256(pd.util.hash_pandas_object(_observations, index=True).values.tobytes()).hexdigest(),
                                 "forecast_reference": _ref}
@@ -4334,7 +4344,7 @@ try:
                     if (_result and _result["depot"] == _depot and _result["source"] == _source
                             and _result["hours"] == _hours and _result.get("future_start") == str(_future_start)
                             and _result.get("source_artifacts") is not None
-                            and _result.get("source_artifacts") == (_planning_dep.model_revision(_depot) if _native else _saved_lstm_artifact_signature(_source))
+                            and _result.get("source_artifacts") == (_baseline_revision if _native else _saved_lstm_artifact_signature(_source))
                             and _result["history_end"] == str(_observations.index.max())
                             and _result.get("history_fingerprint") == hashlib.sha256(
                                 pd.util.hash_pandas_object(_observations, index=True).values.tobytes()
