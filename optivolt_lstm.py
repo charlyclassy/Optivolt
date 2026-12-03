@@ -3790,6 +3790,10 @@ if (st.session_state.get("_optivolt_requested_section") == "📜 Archive History
         st.error(f"Archive unavailable for {_archive_target}: {_archive_exc}")
     st.stop()
 
+def _registered_card_grid(title, subtitle, tiles):
+    _cards = "".join(f'<div style="background:#21466b;border-radius:12px;padding:16px;min-width:0"><div style="color:#a5e8e3!important;font-size:14px">{_html_escape(str(label))}</div><div style="color:#fff!important;font-size:26px;font-weight:750;margin:6px 0">{_html_escape(str(value))}</div><div style="color:#dce8f5!important;font-size:13px">{_html_escape(str(detail))}</div></div>' for label,value,detail in tiles)
+    st.markdown(f'<div class="ov-registered-card" style="background:#102b50;border-radius:16px;padding:20px;margin:12px 0"><div style="color:#8ee8de!important;font-size:23px;font-weight:750">{_html_escape(title)}</div><div style="color:#dce8f5!important;margin:8px 0 16px">{_html_escape(subtitle)}</div><div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px">{_cards}</div></div><style>[data-testid="stApp"] .ov-registered-card div {{-webkit-text-fill-color:currentColor!important;opacity:1!important;}}</style>', unsafe_allow_html=True)
+
 # Registered-depot performance uses saved depot-specific evaluation evidence.
 if (st.session_state.get("_optivolt_requested_section") == "⚙️ Model Performance"
         and st.session_state.get("_optivolt_integrated_navigation")
@@ -3838,29 +3842,32 @@ if (st.session_state.get("_optivolt_requested_section") == "⚙️ Model Perform
             except (TypeError, ValueError):
                 return None
         _tiles = []
-        for _metric, _label, _unit in [("MAE (kW)", "Average absolute error", " kW"), ("RMSE (kW)", "Root mean squared error", " kW"), ("R²", "Explained variation (R²)", ""), ("Breach recall (%)", "Capacity-breach recall", "%")]:
+        _criteria = [("MAE (kW)", "MAE", " kW", False), ("RMSE (kW)", "RMSE", " kW", False), ("R²", "R²", "", True), ("Breach recall (%)", "Breach recall", "%", True), ("False alarm ratio (%)", "False alarm ratio", "%", False), ("F1-score", "F1-score", "", True)]
+        for _metric, _label, _unit, _higher in _criteria:
             _v = _saved_number(_candidate, _metric)
             _base = _saved_number(_baseline, _metric)
-            _value = f"{_v:.2f}{_unit}" if _v is not None else "Not recorded"
-            _detail = f"Previous-day baseline: {_base:.2f}{_unit}" if _base is not None else "Saved held-out evaluation"
+            _value = f"{_v:.3f}{_unit}" if _v is not None else "Not recorded"
+            _detail = f"Baseline: {_base:.3f}{_unit}" if _base is not None else "Saved held-out evaluation"
             if _metric in ("MAE (kW)", "RMSE (kW)") and _v is not None and _base is not None and _base > 0:
                 _change = 100 * (_base - _v) / _base
                 _detail += f" · {abs(_change):.1f}% {'lower' if _change >= 0 else 'higher'} error"
-            _tiles.append(f'<div style="background:#23496d;padding:18px;border-radius:12px;flex:1 1 220px"><div style="color:#a5e8e3;font-size:14px">{_html_escape(_label)}</div><div style="color:white;font-size:29px;font-weight:750;margin:8px 0">{_html_escape(_value)}</div><div style="color:#dce8f5;font-size:13px">{_html_escape(_detail)}</div></div>')
-        st.markdown(f'<div style="background:#173557;color:white;padding:22px;border-radius:16px;margin:12px 0"><div style="font-size:23px;font-weight:750;color:white">Held-out model evaluation · {_html_escape(_target)}</div><div style="color:#cbdced;margin:8px 0 18px">Saved LSTM version {_html_escape(_version)} · One-step demand prediction</div><div style="display:flex;flex-wrap:wrap;gap:12px">{"".join(_tiles)}</div></div>', unsafe_allow_html=True)
-        st.markdown("#### Full evaluation results")
-        st.dataframe(_results, hide_index=True, use_container_width=True)
+            _tiles.append((_label, _value, _detail))
+        _registered_card_grid("Held-out model evaluation", f"{_target} · Saved LSTM {_version} · One-step prediction", _tiles)
+        st.markdown("#### Model comparison scorecard")
+        _score = _results.set_index("Model").T.reset_index().rename(columns={"index":"Evaluation criterion"})
+        st.dataframe(_score, hide_index=True, use_container_width=True, height=min(650, 38*(len(_score)+1)))
         st.markdown("#### Model comparison charts")
-        _chart_metrics = [m for m in ("MAE (kW)", "RMSE (kW)", "R²", "Breach recall (%)", "False alarm ratio (%)") if m in _results and _results[m].notna().any()]
-        for _start in range(0, len(_chart_metrics), 2):
-            for _col, _metric in zip(st.columns(2), _chart_metrics[_start:_start+2]):
-                with _col:
-                    _plot = _results[["Model", _metric]].copy()
-                    _plot[_metric] = pd.to_numeric(_plot[_metric], errors="coerce")
-                    _plot = _plot.dropna()
-                    _fig = go.Figure(go.Bar(x=_plot["Model"], y=_plot[_metric], marker_color=["#0F827F" if str(n).startswith("LSTM ") else "#64748B" if n == "Previous-day baseline" else "#2563EB" for n in _plot["Model"]], text=[f"{v:.3g}" for v in _plot[_metric]], textposition="outside", cliponaxis=False))
-                    _fig.update_layout(title=_metric, height=300, margin=dict(l=45,r=20,t=55,b=65), paper_bgcolor="#FFFFFF", plot_bgcolor="#FFFFFF", font=dict(color="#172033"), yaxis=dict(rangemode="tozero",gridcolor="#E2E8F0"), xaxis=dict(tickfont=dict(size=11)))
-                    st.plotly_chart(_fig, use_container_width=True, config={"displayModeBar":False})
+        with st.expander("Detailed model comparison charts", expanded=False):
+            _chart_metrics = [m for m in ("MAE (kW)", "RMSE (kW)", "R²", "Breach recall (%)", "False alarm ratio (%)") if m in _results and _results[m].notna().any()]
+            for _start in range(0, len(_chart_metrics), 2):
+                for _col, _metric in zip(st.columns(2), _chart_metrics[_start:_start+2]):
+                    with _col:
+                        _plot = _results[["Model", _metric]].copy()
+                        _plot[_metric] = pd.to_numeric(_plot[_metric], errors="coerce")
+                        _plot = _plot.dropna()
+                        _fig = go.Figure(go.Bar(x=_plot["Model"], y=_plot[_metric], marker_color=["#0F827F" if str(n).startswith("LSTM ") else "#64748B" if n == "Previous-day baseline" else "#2563EB" for n in _plot["Model"]], text=[f"{v:.3g}" for v in _plot[_metric]], textposition="outside", cliponaxis=False))
+                        _fig.update_layout(title=_metric, height=300, margin=dict(l=45,r=20,t=55,b=65), paper_bgcolor="#FFFFFF", plot_bgcolor="#FFFFFF", font=dict(color="#172033"), yaxis=dict(rangemode="tozero",gridcolor="#E2E8F0"), xaxis=dict(tickfont=dict(size=11)))
+                        st.plotly_chart(_fig, use_container_width=True, config={"displayModeBar":False})
         st.caption("These are saved one-step evaluation results, not validated multi-day forecasts. Baseline coverage may differ; see observation counts. Peak-demand MAE and training duration are not recorded in this metadata.")
     except Exception as _exc:
         st.error(f"Model Performance unavailable for {_target}: {_exc}")
@@ -4109,14 +4116,67 @@ try:
                     _preset = st.selectbox("Planning preset", ["Custom", "No operational changes", "Fleet expansion", "Managed charging"], key="uploaded_plan_preset")
                     _preset_values = {"Custom": (20, 0, 0, 0, 0, 0), "No operational changes": (0, 0, 0, 0, 0, 0), "Fleet expansion": (40, 0, 15, 0, 0, 0), "Managed charging": (20, 0, 0, 20, 30, 2)}
                     _pg, _pf, _pc, _pr, _pflex, _pshift = _preset_values[_preset]
-                    with st.container(border=True):
-                        _left, _right = st.columns(2)
-                        with _left:
+                    st.markdown("""<style>
+                    .st-key-ov_registered_growth, .st-key-ov_registered_flexibility {
+                      background:#102B50 !important; border:1px solid #315578 !important;
+                      border-radius:16px !important; padding:18px 20px !important;
+                      box-shadow:0 8px 20px rgba(16,43,80,.12);
+                    }
+                    .st-key-ov_registered_growth label p, .st-key-ov_registered_flexibility label p,
+                    .st-key-ov_registered_growth [data-testid="stMarkdownContainer"] p,
+                    .st-key-ov_registered_flexibility [data-testid="stMarkdownContainer"] p {
+                      color:#FFFFFF !important;
+                    }
+                    .st-key-ov_registered_growth h4, .st-key-ov_registered_flexibility h4 {color:#8EE8DE !important;}
+                    /* Contrast only: widget labels, slider values, checkbox captions and help icons. */
+                    .st-key-ov_registered_growth [data-testid="stWidgetLabel"],
+                    .st-key-ov_registered_flexibility [data-testid="stWidgetLabel"],
+                    .st-key-ov_registered_growth [data-testid="stWidgetLabel"] *,
+                    .st-key-ov_registered_flexibility [data-testid="stWidgetLabel"] *,
+                    .st-key-ov_registered_growth [data-testid="stSlider"] [data-testid="stTickBar"] *,
+                    .st-key-ov_registered_flexibility [data-testid="stSlider"] [data-testid="stTickBar"] *,
+                    .st-key-ov_registered_growth [data-testid="stSlider"] [data-testid="stThumbValue"],
+                    .st-key-ov_registered_flexibility [data-testid="stSlider"] [data-testid="stThumbValue"],
+                    .st-key-ov_registered_growth [data-testid="stCheckbox"] label,
+                    .st-key-ov_registered_flexibility [data-testid="stCheckbox"] label,
+                    .st-key-ov_registered_growth [data-testid="stCheckbox"] label *,
+                    .st-key-ov_registered_flexibility [data-testid="stCheckbox"] label * {
+                      color:#FFFFFF !important;
+                      -webkit-text-fill-color:#FFFFFF !important;
+                      opacity:1 !important;
+                    }
+                    .st-key-ov_registered_growth [data-testid="stSlider"] [data-baseweb="slider"] *,
+                    .st-key-ov_registered_flexibility [data-testid="stSlider"] [data-baseweb="slider"] * {
+                      --text-color:#FFFFFF;
+                    }
+                    .st-key-ov_registered_growth [data-testid="stTooltipIcon"] svg,
+                    .st-key-ov_registered_flexibility [data-testid="stTooltipIcon"] svg,
+                    .st-key-ov_registered_growth [data-testid="stWidgetLabel"] svg,
+                    .st-key-ov_registered_flexibility [data-testid="stWidgetLabel"] svg {
+                      color:#8EE8DE !important;
+                      stroke:#8EE8DE !important;
+                      opacity:1 !important;
+                    }
+                    /* Keep light input/select controls dark-on-light. */
+                    .st-key-ov_registered_growth input,
+                    .st-key-ov_registered_flexibility input,
+                    .st-key-ov_registered_growth [data-baseweb="select"] *,
+                    .st-key-ov_registered_flexibility [data-baseweb="select"] * {
+                      color:#102B50 !important;
+                      -webkit-text-fill-color:#102B50 !important;
+                    }
+                    </style>""", unsafe_allow_html=True)
+                    _left, _right = st.columns(2, gap="medium")
+                    with _left:
+                        with st.container(key="ov_registered_growth"):
+                            st.markdown("#### Demand & Site Growth")
                             _growth = st.slider("Fleet / charging demand growth (%)", 0, 200, _pg, 5, key="uploaded_planning_growth")
                             _fixed = st.number_input("Additional fixed site load (kW)", 0.0, 1000.0, float(_pf), 0.5, key="uploaded_planning_fixed")
                             _coincidence = st.slider("Peak charging coincidence uplift (%)", 0, 100, _pc, 5, key="uploaded_planning_coincidence")
                             _reduction = st.slider("Managed charging reduction (%)", 0, 60, _pr, 5, key="uploaded_planning_reduction")
-                        with _right:
+                    with _right:
+                        with st.container(key="ov_registered_flexibility"):
+                            st.markdown("#### Flexibility, Events & Peak Management")
                             _flexible = st.slider("Flexible charging available (%)", 0, 100, _pflex, 5, key="uploaded_planning_flexible")
                             _shift = st.selectbox("Charging time shift (hours)", [0.0, 0.5, 1.0, 2.0, 4.0], index=[0.0, 0.5, 1.0, 2.0, 4.0].index(float(_pshift)), key="uploaded_planning_shift")
                             _surge_enabled = st.checkbox("Add temporary charging surge", key="uploaded_planning_surge_enabled")
@@ -4250,19 +4310,12 @@ try:
                         _scenario = np.maximum(_scenario, 0)
                         st.markdown("### Step 3 — Capacity impact and comparison")
                         st.caption(f"Target depot: {_depot} · LSTM source: {_source} · Scenario: {_preset} · {len(_base)} 15-minute intervals")
-                        _m1, _m2, _m3 = st.columns(3)
-                        _m1.metric("Forecast peak", f"{np.max(_base):.2f} kW")
-                        _m2.metric("Growth-adjusted peak", f"{np.max(_scenario):.2f} kW")
-                        _m3.metric("Intervals above capacity", str(int(np.sum(_scenario > _cap))))
+                        _registered_card_grid("Planning Results Summary", f"{_depot} · {_preset}", [("Forecast peak", f"{np.max(_base):.2f} kW", "Baseline"), ("Growth-adjusted peak", f"{np.max(_scenario):.2f} kW", "Scenario"), ("Intervals above capacity", str(int(np.sum(_scenario > _cap))), "15-minute intervals")])
                         _chart = pd.DataFrame({("Baseline forecast (kW)" if _native else "Borrowed LSTM forecast (kW)"): _base,
                                                "Growth scenario (kW)": _scenario,
                                                "Capacity (kW)": _cap}, index=_result["times"])
                         st.line_chart(_chart)
-                        _k1, _k2, _k3, _k4 = st.columns(4)
-                        _k1.metric("Baseline energy", f"{np.sum(_base)*SAMPLING_MINUTES/60:.1f} kWh")
-                        _k2.metric("Scenario energy", f"{np.sum(_scenario)*SAMPLING_MINUTES/60:.1f} kWh")
-                        _k3.metric("Peak headroom", f"{_cap-np.max(_scenario):.2f} kW")
-                        _k4.metric("Time above capacity", f"{np.sum(_scenario > _cap)*SAMPLING_MINUTES} min")
+                        _registered_card_grid("Capacity Outlook", f"Planning threshold: {_cap:g} kW", [("Baseline energy", f"{np.sum(_base)*SAMPLING_MINUTES/60:.1f} kWh", "Forecast window"), ("Scenario energy", f"{np.sum(_scenario)*SAMPLING_MINUTES/60:.1f} kWh", "Forecast window"), ("Peak headroom", f"{_cap-np.max(_scenario):.2f} kW", "Capacity minus scenario peak"), ("Time above capacity", f"{np.sum(_scenario > _cap)*SAMPLING_MINUTES} min", "Cumulative duration")])
                         _risk = "Capacity exceeded" if np.any(_scenario > _cap) else "No modelled capacity exceedance"
                         st.warning(_risk) if np.any(_scenario > _cap) else st.success(_risk)
                         st.caption("A load cap is a hypothetical operational constraint, not proof that the depot can enforce it. A borrowed LSTM has not been validated on this depot.")
