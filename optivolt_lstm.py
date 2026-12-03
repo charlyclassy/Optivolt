@@ -3829,11 +3829,38 @@ if (st.session_state.get("_optivolt_requested_section") == "⚙️ Model Perform
         _results = pd.DataFrame(_rows)
         st.markdown("### Saved held-out evaluation results")
         st.caption("Recorded at training time; changing the current capacity does not recalculate these saved breach metrics. No retraining occurs on this page.")
+        _candidate = _meta["candidate_metrics"]
+        _baseline = _meta.get("previous_day_baseline_metrics") or {}
+        def _saved_number(record, key):
+            try:
+                v = float(record.get(key))
+                return v if np.isfinite(v) else None
+            except (TypeError, ValueError):
+                return None
+        _tiles = []
+        for _metric, _label, _unit in [("MAE (kW)", "Average absolute error", " kW"), ("RMSE (kW)", "Root mean squared error", " kW"), ("R²", "Explained variation (R²)", ""), ("Breach recall (%)", "Capacity-breach recall", "%")]:
+            _v = _saved_number(_candidate, _metric)
+            _base = _saved_number(_baseline, _metric)
+            _value = f"{_v:.2f}{_unit}" if _v is not None else "Not recorded"
+            _detail = f"Previous-day baseline: {_base:.2f}{_unit}" if _base is not None else "Saved held-out evaluation"
+            if _metric in ("MAE (kW)", "RMSE (kW)") and _v is not None and _base is not None and _base > 0:
+                _change = 100 * (_base - _v) / _base
+                _detail += f" · {abs(_change):.1f}% {'lower' if _change >= 0 else 'higher'} error"
+            _tiles.append(f'<div style="background:#23496d;padding:18px;border-radius:12px;flex:1 1 220px"><div style="color:#a5e8e3;font-size:14px">{_html_escape(_label)}</div><div style="color:white;font-size:29px;font-weight:750;margin:8px 0">{_html_escape(_value)}</div><div style="color:#dce8f5;font-size:13px">{_html_escape(_detail)}</div></div>')
+        st.markdown(f'<div style="background:#173557;color:white;padding:22px;border-radius:16px;margin:12px 0"><div style="font-size:23px;font-weight:750;color:white">Held-out model evaluation · {_html_escape(_target)}</div><div style="color:#cbdced;margin:8px 0 18px">Saved LSTM version {_html_escape(_version)} · One-step demand prediction</div><div style="display:flex;flex-wrap:wrap;gap:12px">{"".join(_tiles)}</div></div>', unsafe_allow_html=True)
+        st.markdown("#### Full evaluation results")
         st.dataframe(_results, hide_index=True, use_container_width=True)
-        for _metric in ("MAE (kW)", "RMSE (kW)", "R²", "Breach recall (%)", "False alarm ratio (%)"):
-            if _metric in _results and _results[_metric].notna().any():
-                st.markdown(f"**{_metric}**")
-                st.bar_chart(_results.set_index("Model")[_metric].dropna())
+        st.markdown("#### Model comparison charts")
+        _chart_metrics = [m for m in ("MAE (kW)", "RMSE (kW)", "R²", "Breach recall (%)", "False alarm ratio (%)") if m in _results and _results[m].notna().any()]
+        for _start in range(0, len(_chart_metrics), 2):
+            for _col, _metric in zip(st.columns(2), _chart_metrics[_start:_start+2]):
+                with _col:
+                    _plot = _results[["Model", _metric]].copy()
+                    _plot[_metric] = pd.to_numeric(_plot[_metric], errors="coerce")
+                    _plot = _plot.dropna()
+                    _fig = go.Figure(go.Bar(x=_plot["Model"], y=_plot[_metric], marker_color=["#0F827F" if str(n).startswith("LSTM ") else "#64748B" if n == "Previous-day baseline" else "#2563EB" for n in _plot["Model"]], text=[f"{v:.3g}" for v in _plot[_metric]], textposition="outside", cliponaxis=False))
+                    _fig.update_layout(title=_metric, height=300, margin=dict(l=45,r=20,t=55,b=65), paper_bgcolor="#FFFFFF", plot_bgcolor="#FFFFFF", font=dict(color="#172033"), yaxis=dict(rangemode="tozero",gridcolor="#E2E8F0"), xaxis=dict(tickfont=dict(size=11)))
+                    st.plotly_chart(_fig, use_container_width=True, config={"displayModeBar":False})
         st.caption("These are saved one-step evaluation results, not validated multi-day forecasts. Baseline coverage may differ; see observation counts. Peak-demand MAE and training duration are not recorded in this metadata.")
     except Exception as _exc:
         st.error(f"Model Performance unavailable for {_target}: {_exc}")
@@ -7916,68 +7943,32 @@ elif nav_selection == "⚙️ Model Performance":
                 ("Fastest training", "Training_Time_Seconds", False),
                 ("Lowest peak-demand MAE", "PeakDemandMAE_kW", False),
             ]
-            _scorecard_rows = _cmp.set_index("Model")
-            _scorecard_z = []
-            _scorecard_annotations = []
-            for _criterion_label, _criterion_column, _higher_is_better in _scorecard_criteria:
-                _values = pd.to_numeric(
-                    _scorecard_rows.reindex(_scorecard_models)[_criterion_column], errors="coerce"
-                )
+            _scorecard_rows = _cmp.set_index("Model").reindex(_scorecard_models)
+            _wins = dict.fromkeys(_scorecard_models, 0)
+            _body = []
+            for _label, _column, _higher in _scorecard_criteria:
+                _values = pd.to_numeric(_scorecard_rows[_column], errors="coerce")
+                if _column == "Training_Time_Seconds":
+                    _values.loc["Previous-day same-time"] = np.nan
                 _valid = _values.dropna()
-                _row = []
-                _best = (_valid.max() if _higher_is_better else _valid.min()) if len(_valid) else None
-                for _model_name in _scorecard_models:
-                    _value = _values.loc[_model_name]
-                    _is_win = bool(_best is not None and pd.notna(_value) and
-                                   np.isclose(float(_value), float(_best), rtol=1e-9, atol=1e-12))
-                    _row.append(1 if _is_win else 0)
-                    _scorecard_annotations.append(dict(
-                        x=_model_name, y=_criterion_label,
-                        text="<b>WIN</b>" if _is_win else "—",
-                        showarrow=False,
-                        font=dict(size=16, color="#FFFFFF" if _is_win else "#334155"),
-                    ))
-                _scorecard_z.append(_row)
-            st.markdown("#### Metric-Winner Trade-Off Scorecard")
-            _scorecard_fig = go.Figure(go.Heatmap(
-                z=_scorecard_z, x=_scorecard_models,
-                y=[item[0] for item in _scorecard_criteria],
-                zmin=0, zmax=1,
-                colorscale=[[0, "#F1F5F9"], [0.499, "#F1F5F9"],
-                            [0.5, "#123F7A"], [1, "#123F7A"]],
-                showscale=False, hoverinfo="skip", xgap=3, ygap=3,
-            ))
-            _scorecard_fig.update_layout(
-                annotations=_scorecard_annotations,
-                height=620, margin=dict(l=20, r=20, t=15, b=55),
-                paper_bgcolor="#FFFFFF", plot_bgcolor="#FFFFFF",
-                font=dict(color="#172033", size=14),
-                xaxis=dict(title="Forecasting model", side="bottom", fixedrange=True,
-                           tickfont=dict(color="#172033", size=14)),
-                yaxis=dict(autorange="reversed", fixedrange=True,
-                           tickfont=dict(color="#172033", size=13)),
-            )
-            st.plotly_chart(_scorecard_fig, use_container_width=True, config={"displayModeBar": False})
-            st.caption(
-                "Dark blue = metric winner; pale grey = not the winner. "
-                "Winners use the supplied saved metric values. "
-                "The baseline requires no training (0 s); XGBoost is the fastest fitted model. "
-                "Model selection also considers missed breaches, training cost and operational suitability."
-            )
-
-            st.markdown(
-                """
-                <div class="ov-explanation-panel">
-                    <div class="title">Why LSTM was selected</div>
-                    <div class="body">
-                        LSTM led 7 of 9 evaluation criteria, including peak-demand MAE, MAE, RMSE, R²,
-                        breach recall, F1-score and balanced accuracy. Random Forest had the
-                        lowest false alarm ratio; the baseline requires no training. XGBoost trained fastest among fitted models.
-                    </div>
-                </div>
-                """,
-                unsafe_allow_html=True,
-            )
+                _best = (_valid.max() if _higher else _valid.min()) if len(_valid) else None
+                _cells = []
+                for _name, _v in _values.items():
+                    _win = _best is not None and pd.notna(_v) and np.isclose(_v, _best, rtol=1e-9, atol=1e-12)
+                    if _win: _wins[_name] += 1
+                    if pd.isna(_v):
+                        _text = "No training" if _column == "Training_Time_Seconds" and _name == "Previous-day same-time" else "N/A"
+                    elif _column in ("Breach_Recall", "False_Alarm_Ratio", "F1_Score", "Balanced_Accuracy"):
+                        _text = f"{100*_v:.1f}%"
+                    else:
+                        _text = f"{_v:.3f}" if _column != "Training_Time_Seconds" else f"{_v:.2f} s"
+                    _cells.append(f'<td style="padding:10px 6px;text-align:center;border:2px solid white;background:{"#0F766E" if _win else "#EDF2F7"};color:{"#FFFFFF" if _win else "#172033"};font-weight:{700 if _win else 400}">{_text}{" · Best" if _win else ""}</td>')
+                _body.append(f'<tr><th style="text-align:left;padding:10px;color:#172033;background:#F8FAFC">{_label}</th>{"".join(_cells)}</tr>')
+            _short_names = ["Baseline", "Random Forest", "XGBoost", "LSTM"]
+            _headers = "".join(f'<th style="padding:12px 6px;color:white;background:#23496d">{label}<div style="color:#a5e8e3;font-size:12px">{_wins[name]} / 9 wins</div></th>' for name,label in zip(_scorecard_models,_short_names))
+            st.markdown(f'<div style="border-radius:14px;overflow:hidden;background:#173557;padding:16px;margin:16px 0"><div style="color:white;font-size:22px;font-weight:750;margin-bottom:8px">Nine-criteria model scorecard</div><div style="color:#dce8f5;margin-bottom:14px">Saved Bexleyheath held-out experiment · Best values highlighted in teal</div><div style="overflow-x:auto"><table style="width:100%;min-width:580px;border-collapse:collapse;font-size:14px;background:white"><thead><tr><th style="background:#23496d;color:white;padding:12px;text-align:left">Evaluation criterion</th>{_headers}</tr></thead><tbody>{"".join(_body)}</tbody></table></div></div>', unsafe_allow_html=True)
+            st.caption("MAE, RMSE and peak-demand MAE are in kW. The baseline requires no training and is excluded from the fitted-model training-speed comparison. Tied best values share a win.")
+            _optivolt_result_card("Why LSTM was selected", f"LSTM leads {_wins['LSTM']} of 9 criteria in the saved comparison. Metric wins are descriptive; review breach detection and error separately for operational decisions.")
 
             # Four-model historical charts: always derive values from the archived
             # comparison CSV and held-out predictions, never from screenshot labels.
