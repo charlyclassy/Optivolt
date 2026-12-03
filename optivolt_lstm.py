@@ -4124,7 +4124,7 @@ try:
                             _future_start = st.date_input("Baseline prediction start date", value=_plan_date.today()+_plan_delta(days=1), min_value=_plan_date.today(), key="registered_planning_date")
                             st.caption("Future baseline uses a historical-pattern input with zero assumed growth; planning adjustments are applied afterwards.")
                     st.markdown("### Step 2 — Apply planning conditions")
-                    st.caption("These adjustments apply to the selected depot's borrowed-model baseline. They do not retrain the source LSTM.")
+                    st.caption("These adjustments apply to the selected depot's baseline forecast. They do not retrain the LSTM.")
                     _preset = st.selectbox("Planning preset", ["Custom", "No operational changes", "Fleet expansion", "Managed charging"], key="uploaded_plan_preset")
                     _preset_values = {"Custom": (20, 0, 0, 0, 0, 0), "No operational changes": (0, 0, 0, 0, 0, 0), "Fleet expansion": (40, 0, 15, 0, 0, 0), "Managed charging": (20, 0, 0, 20, 30, 2)}
                     _pg, _pf, _pc, _pr, _pflex, _pshift = _preset_values[_preset]
@@ -4336,15 +4336,37 @@ try:
                         _scenario = np.maximum(_scenario, 0)
                         st.markdown("### Step 3 — Capacity impact and comparison")
                         st.caption(f"Target depot: {_depot} · LSTM source: {_source} · Scenario: {_preset} · {len(_base)} 15-minute intervals")
-                        _registered_card_grid("Planning Results Summary", f"{_depot} · {_preset}", [("Forecast peak", f"{np.max(_base):.2f} kW", "Baseline"), ("Growth-adjusted peak", f"{np.max(_scenario):.2f} kW", "Scenario"), ("Intervals above capacity", str(int(np.sum(_scenario > _cap))), "15-minute intervals")], performance=True)
-                        _chart = pd.DataFrame({("Baseline forecast (kW)" if _native else "Borrowed LSTM forecast (kW)"): _base,
-                                               "Growth scenario (kW)": _scenario,
-                                               "Capacity (kW)": _cap}, index=_result["times"])
-                        st.line_chart(_chart)
+                        _registered_card_grid("Planning Results Summary", f"{_depot} · {_preset}", [("Baseline forecast peak", f"{np.max(_base):.2f} kW", "Baseline"), ("Planning scenario peak", f"{np.max(_scenario):.2f} kW", "Scenario"), ("Capacity breach intervals", str(int(np.sum(_scenario > _cap))), "15-minute intervals")], performance=True)
+                        _plot_times = pd.DatetimeIndex(_result["times"])
+                        _plan_fig = go.Figure()
+                        # Shade only modelled scenario exceedances, using the original readings.
+                        _above = np.where(_scenario > _cap, _scenario, _cap)
+                        _plan_fig.add_trace(go.Scatter(x=_plot_times, y=np.full(len(_base), _cap), mode="lines", line=dict(width=0), showlegend=False, hoverinfo="skip"))
+                        _plan_fig.add_trace(go.Scatter(x=_plot_times, y=_above, mode="lines", line=dict(width=0, shape="linear"), fill="tonexty", fillcolor="rgba(220,38,38,0.12)", name="Above capacity", hoverinfo="skip", showlegend=bool(np.any(_scenario > _cap))))
+                        _plan_fig.add_trace(go.Scatter(x=_plot_times, y=_base, mode="lines", name="Baseline forecast" if _native else "Borrowed LSTM forecast", line=dict(color="#2563EB", width=2.5, shape="linear")))
+                        _plan_fig.add_trace(go.Scatter(x=_plot_times, y=_scenario, mode="lines", name="Planning scenario", line=dict(color="#0F766E", width=2.8, shape="linear")))
+                        _plan_fig.add_trace(go.Scatter(x=_plot_times, y=np.full(len(_base), _cap), mode="lines", name=f"Grid capacity ({_cap:g} kW)", line=dict(color="#DC2626", width=2, dash="dash")))
+                        _peak_idx = int(np.argmax(_scenario))
+                        _plan_fig.add_trace(go.Scatter(x=[_plot_times[_peak_idx]], y=[_scenario[_peak_idx]], mode="markers", marker=dict(color="#0F766E", size=9, symbol="diamond"), name=f"Scenario peak: {_scenario[_peak_idx]:.2f} kW"))
+                        _plan_fig.update_layout(title="Forecast demand and capacity impact", template="plotly_white", paper_bgcolor="#FFFFFF", plot_bgcolor="#FFFFFF", margin=dict(l=75,r=30,t=65,b=100), hovermode="x unified", legend=dict(orientation="h", x=0, y=-0.23), yaxis_title="Demand (kW)", xaxis_title="Forecast time")
+                        _plan_fig.update_xaxes(range=[_plot_times[0], _plot_times[-1]], showgrid=True, gridcolor="#E2E8F0")
+                        _plan_fig.update_yaxes(range=[0, max(float(np.max(_base)), float(np.max(_scenario)), _cap, 1.0)*1.12], gridcolor="#E2E8F0")
+                        _optivolt_plotly_chart(_plan_fig, use_container_width=True, key="registered_planning_capacity_chart")
+                        st.caption("Original 15-minute forecast values; no curve smoothing or artificial peaks. " + ("The baseline uses the same registered-depot forecast engine as Demand Prediction." if _native else "The baseline uses the selected borrowed LSTM."))
+                        if _native and _hours > 72:
+                            st.caption("Extended forecast: first 72 hours use recursive LSTM predictions; later intervals use the historical demand profile.")
+                        with st.expander("Compare with recent observed demand", expanded=False):
+                            _recent_observed = _observations.tail(7*24*60//SAMPLING_MINUTES)
+                            _hist_fig = go.Figure(go.Scatter(x=_recent_observed.index, y=_recent_observed.to_numpy(), mode="lines", name="Observed demand", line=dict(color="#2563EB", width=1.6, shape="linear")))
+                            _hist_fig.add_hline(y=_cap, line_dash="dash", line_color="#DC2626", annotation_text=f"Capacity: {_cap:g} kW")
+                            _hist_fig.update_layout(title="Recent historical demand", template="plotly_white", paper_bgcolor="#FFFFFF", plot_bgcolor="#FFFFFF", yaxis_title="Demand (kW)", xaxis_title="Historical time", margin=dict(l=75,r=30,t=65,b=65))
+                            _hist_fig.update_yaxes(rangemode="tozero")
+                            _optivolt_plotly_chart(_hist_fig, use_container_width=True, key="registered_planning_observed_chart")
+                            st.caption("Observed readings and future predictions cover different periods. Recursive forecasts can smooth short-term fluctuations; this comparison is not an accuracy evaluation.")
                         _registered_card_grid("Capacity Outlook", f"Planning threshold: {_cap:g} kW", [("Baseline energy", f"{np.sum(_base)*SAMPLING_MINUTES/60:.1f} kWh", "Forecast window"), ("Scenario energy", f"{np.sum(_scenario)*SAMPLING_MINUTES/60:.1f} kWh", "Forecast window"), ("Peak headroom", f"{_cap-np.max(_scenario):.2f} kW", "Capacity minus scenario peak"), ("Time above capacity", f"{np.sum(_scenario > _cap)*SAMPLING_MINUTES} min", "Cumulative duration")], performance=True)
                         _risk = "Capacity exceeded" if np.any(_scenario > _cap) else "No modelled capacity exceedance"
                         st.markdown('<div style="background:#FDE8E8;border:1px solid #B91C1C;border-radius:12px;padding:16px;color:#991B1B!important;-webkit-text-fill-color:#991B1B!important;font-weight:700">Capacity exceeded</div>', unsafe_allow_html=True) if np.any(_scenario > _cap) else st.success(_risk)
-                        st.caption("A load cap is a hypothetical operational constraint, not proof that the depot can enforce it. A borrowed LSTM has not been validated on this depot.")
+                        st.caption("A load cap is a hypothetical operational constraint, not proof that the depot can enforce it. Suppressed charging energy may need to be delivered later or elsewhere." + (" A borrowed LSTM has not been validated on this depot." if not _native else ""))
                         st.caption(f"Model assigned to {_depot}. These are scenario estimates, not validated model-performance results." if _native else f"Transfer model: {_source} → {_depot}. These are scenario estimates, not validated {_depot} model-performance results. "
                                    "Validate the borrowed model on this depot before operational decisions.")
                     else:
