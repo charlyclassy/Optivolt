@@ -8086,7 +8086,7 @@ elif nav_selection == "⚙️ Model Performance":
                 _balanced_fig.add_trace(go.Indicator(mode="gauge+number", value=float(_value), number=dict(suffix="%", valueformat=".1f"), title=dict(text=_label), gauge=dict(axis=dict(range=[0,100]), bar=dict(color=_color), bgcolor="#E2E8F0"), domain=dict(x=[(_i%2)*.52, (_i%2)*.52+.46], y=[.60,.92] if _i<2 else [.05,.37])))
             _balanced_fig.update_layout(**_chart_layout, title="Balanced accuracy for capacity-breach detection")
             _balanced_fig.update_layout(height=760, margin=dict(t=100, b=65, l=45, r=45), title=dict(y=0.98, yanchor="top"))
-            _optivolt_plotly_chart(_balanced_fig, use_container_width=True)
+            st.plotly_chart(_balanced_fig, use_container_width=True)
             # Decision-focused commentary is available on demand, not shown by default.
             with st.expander("Interpret model performance plots · decision guidance", expanded=False):
                 def _metric_leader(field, higher=False, percent=False):
@@ -8125,16 +8125,11 @@ elif nav_selection == "⚙️ Model Performance":
             _training_fig = _archived_bars("Training duration", [("Training_Time_Seconds", "Training duration", "#2563EB")], "Seconds")
             _optivolt_plotly_chart(_training_fig, use_container_width=True)
             st.caption("Baseline requires no fitting; XGBoost is the fastest fitted model.")
-            _wins = dict(zip(_scorecard_models, np.asarray(_scorecard_z).sum(axis=0)))
             for _col, _name in zip(st.columns(4), _scorecard_models):
                 _col.metric(_name + " wins", int(_wins[_name]))
-            for _image, _caption in (("peak.png", "Latest held-out peak detail"), ("scatter.png", "Latest held-out actual versus LSTM predictions")):
-                st.image(str(_latest_dir / _image), use_container_width=True)
-                st.caption(_caption)
-
             # Supplementary archived figures use the same saved held-out rows as
             # the comparison table. No fitting or model evaluation runs on page load.
-            st.markdown("#### Capacity-breach confusion matrices and additional historical LSTM plots")
+            st.markdown("#### Supplementary evaluation evidence")
             if _latest_prediction_rows is not None:
                 _arch = _latest_prediction_rows.copy()
                 _needed = {"timestamp", "actual_kw", "random_forest_kw", "xgboost_kw", "lstm_kw"}
@@ -8142,83 +8137,91 @@ elif nav_selection == "⚙️ Model Performance":
                     _arch = _arch.dropna(subset=list(_needed)).sort_values("timestamp")
                     _actual = _arch["actual_kw"].to_numpy(dtype=float)
                     _limit = 17.0
-                    st.markdown("#### 1. Capacity-breach confusion matrices — 17.0 kW")
-                    st.caption("Same held-out observations and threshold for every model. Rows are actual status; columns are predicted status.")
-                    # Show all four matrices without hidden tabs.
-                    _cm_tabs = [*st.columns(2), *st.columns(2)]
-                    for _tab, _name, _field in zip(_cm_tabs,
-                            tuple(_plot_order),
-                            ("baseline_kw", "random_forest_kw", "xgboost_kw", "lstm_kw")):
-                        with _tab:
-                            _tn, _fp, _fn, _tp = (int(_plot_cmp.loc[_name, c]) for c in ("TN", "FP", "FN", "TP"))
-                            _neg_total = max(1, _tn + _fp)
-                            _pos_total = max(1, _fn + _tp)
-                            _fig = go.Figure(go.Heatmap(z=[[0,1],[2,0]], x=["Predicted no breach", "Predicted breach"], y=["Actual no breach", "Actual breach"], zmin=0, zmax=2, colorscale=[[0,"#0F766E"],[.2499,"#0F766E"],[.25,"#FCE8C3"],[.7499,"#FCE8C3"],[.75,"#FBD6D6"],[1,"#FBD6D6"]], showscale=False, hoverinfo="skip"))
-                            for _row, _counts, _denom in ((0, (_tn, _fp), _neg_total), (1, (_fn, _tp), _pos_total)):
-                                for _col_idx, _count in enumerate(_counts):
-                                    _pct = 100*_count/_denom
-                                    _fig.add_annotation(x=_col_idx, y=_row, text=f"<b>{_count:,}</b><br>{_pct:.1f}%", showarrow=False, font=dict(size=19, color="white" if _row==_col_idx else "#14233a"))
-                            _fig.update_layout(
-                                title=None,
-                                height=460, margin=dict(l=30, r=35, t=65, b=35),
-                                xaxis=dict(title=dict(text="Predicted status", font=dict(color="#172B4D", size=17)),
-                                           tickfont=dict(color="#172B4D", size=15),
-                                           side="bottom", fixedrange=True),
-                                yaxis=dict(title=dict(text="Actual status", font=dict(color="#172B4D", size=17)),
-                                           tickfont=dict(color="#172B4D", size=15),
-                                           autorange="reversed", fixedrange=True,
-                                           scaleanchor="x", scaleratio=1),
-                                font=dict(size=15, color="#172B4D"),
-                                paper_bgcolor="white", plot_bgcolor="white")
-                            st.markdown(f"**{_name} — capacity-breach confusion matrix**")
-                            st.plotly_chart(_fig, use_container_width=True, config={"displayModeBar": False},
-                                            key=f"archived_confusion_{_field}")
-                            st.caption(f"True negatives: {_tn:,} · False positives: {_fp:,} · "
-                                       f"False negatives: {_fn:,} · True positives: {_tp:,}. "
-                                       "Teal = correct, amber = false alarm, red = missed breach. Percentages are within each actual class; "
-                                       "numbers are held-out 15-minute intervals.")
-                    st.caption("LSTM detects more true breaches, although Random Forest produces slightly fewer false alarms.")
-                    st.markdown("#### Historical 24-hour prediction comparison")
-                    _day = _arch.loc[_arch["timestamp"].dt.normalize() == pd.Timestamp("2022-07-23")]
-                    st.caption("Historical one-step predictions and absolute errors for 23 July 2022.")
-                    if len(_day) == 96 and _day["timestamp"].diff().dropna().eq(pd.Timedelta(minutes=15)).all():
-                        _day_fig = go.Figure()
-                        _day_err = go.Figure()
-                        _day_fig.add_scatter(x=_day["timestamp"], y=_day["actual_kw"], name="Actual demand", line=dict(color="#172033", width=3))
-                        for _field, _name, _color in zip(("baseline_kw", "random_forest_kw", "xgboost_kw", "lstm_kw"), _plot_labels, _plot_colors):
-                            _err = (_day["actual_kw"]-_day[_field]).abs()
-                            _day_fig.add_scatter(x=_day["timestamp"], y=_day[_field], name=_name, line=dict(color=_color))
-                            _day_err.add_scatter(x=_day["timestamp"], y=_err, name=f"{_name} (MAE {_err.mean():.2f} kW)", line=dict(color=_color))
-                        _day_fig.add_hline(y=17, line_dash="dash", line_color="#DC2626", annotation_text="Experiment threshold 17 kW")
-                        _day_fig.add_hline(y=13.6, line_dash="dot", line_color="#D97706", annotation_text="Historical warning 13.6 kW")
-                        _day_fig.update_layout(**_chart_layout, yaxis_title="Demand (kW)")
-                        _day_err.update_layout(**_chart_layout, yaxis_title="Absolute error (kW)")
-                        _optivolt_plotly_chart(_day_fig, use_container_width=True)
-                        _optivolt_plotly_chart(_day_err, use_container_width=True)
-                        st.caption("23 July 2022 · 96 historical one-step predictions; not a 24-hour-ahead recursive forecast.")
-                    else:
-                        st.info("A complete 24-hour comparison is not available for the selected historical day.")
-                    st.markdown("#### LSTM daily predictions within ±1 kW")
-                    _daily = _arch.assign(within=(_arch["actual_kw"]-_arch["lstm_kw"]).abs().le(1)).groupby(_arch["timestamp"].dt.normalize())["within"].agg(["mean","size"])
-                    _daily_fig = go.Figure(go.Scatter(x=_daily.index, y=100*_daily["mean"], mode="lines+markers", name="Daily share", line=dict(color="#0F766E"), customdata=_daily["size"], hovertemplate="%{x|%d %b %Y}: %{y:.1f}% (%{customdata} readings)<extra></extra>"))
-                    _daily_fig.add_hline(y=100*_daily["mean"].mean(), line_dash="dash", line_color="#D97706", annotation_text=f"Daily mean {100*_daily['mean'].mean():.1f}%")
-                    _daily_fig.update_layout(**_chart_layout, yaxis_title="Predictions within ±1 kW (%)")
-                    _daily_fig.update_yaxes(range=[0,105])
-                    _optivolt_plotly_chart(_daily_fig, use_container_width=True)
-                    st.caption(f"Overall reading-weighted share: {100*np.average(_daily['mean'], weights=_daily['size']):.1f}%. Daily mean weights each date equally; partial days may have fewer readings.")
-                    st.markdown("#### Historical observed demand profile")
-                    try:
-                        _history = load_real_depot_data("Bexleyheath").dropna(subset=["Timestamp","Demand_kW"])
-                        _peak_row = _history.loc[_history["Demand_kW"].idxmax()]
-                        _hist_fig = go.Figure(go.Scattergl(x=_history["Timestamp"], y=_history["Demand_kW"], mode="lines", name="Observed demand", line=dict(color="#2563EB", width=1)))
-                        _hist_fig.add_hline(y=17, line_dash="dash", line_color="#DC2626", annotation_text="Historical planning threshold 17 kW")
-                        _hist_fig.add_hline(y=13.6, line_dash="dash", line_color="#D97706", annotation_text="Historical warning 13.6 kW")
-                        _hist_fig.add_scatter(x=[_peak_row["Timestamp"]], y=[_peak_row["Demand_kW"]], mode="markers", marker=dict(color="#DC2626", symbol="diamond", size=12), name=f"Peak {_peak_row['Demand_kW']:.1f} kW")
-                        _hist_fig.update_layout(**_chart_layout, yaxis_title="Observed demand (kW)")
-                        _optivolt_plotly_chart(_hist_fig, use_container_width=True)
-                        st.caption("Full observed history, including training observations. Thresholds are the historical experiment settings, not current depot configuration.")
-                    except Exception:
-                        st.info("Historical demand profile is unavailable.")
+                    with st.expander("Additional historical plots (optional)", expanded=False):
+                        st.markdown("#### 1. Capacity-breach confusion matrices — 17.0 kW")
+                        st.caption("Same held-out observations and threshold for every model. Rows are actual status; columns are predicted status.")
+                        # Show all four matrices without hidden tabs.
+                        _cm_tabs = [*st.columns(2), *st.columns(2)]
+                        for _tab, _name, _field in zip(_cm_tabs,
+                                tuple(_plot_order),
+                                ("baseline_kw", "random_forest_kw", "xgboost_kw", "lstm_kw")):
+                            with _tab:
+                                _tn, _fp, _fn, _tp = (int(_plot_cmp.loc[_name, c]) for c in ("TN", "FP", "FN", "TP"))
+                                _neg_total = max(1, _tn + _fp)
+                                _pos_total = max(1, _fn + _tp)
+                                _fig = go.Figure(go.Heatmap(z=[[0,1],[2,0]], x=["Predicted no breach", "Predicted breach"], y=["Actual no breach", "Actual breach"], zmin=0, zmax=2, colorscale=[[0,"#0F766E"],[.2499,"#0F766E"],[.25,"#FCE8C3"],[.7499,"#FCE8C3"],[.75,"#FBD6D6"],[1,"#FBD6D6"]], showscale=False, hoverinfo="skip"))
+                                for _row, _counts, _denom in ((0, (_tn, _fp), _neg_total), (1, (_fn, _tp), _pos_total)):
+                                    for _col_idx, _count in enumerate(_counts):
+                                        _pct = 100*_count/_denom
+                                        _fig.add_annotation(x=["Predicted no breach", "Predicted breach"][_col_idx], y=["Actual no breach", "Actual breach"][_row], text=f"<b>{_count:,}</b><br>{_pct:.1f}%", showarrow=False, font=dict(size=19, color="white" if _row==_col_idx else "#14233a"))
+                                _fig.update_layout(
+                                    title=None,
+                                    height=460, margin=dict(l=30, r=35, t=65, b=35),
+                                    xaxis=dict(title=dict(text="Predicted status", font=dict(color="#172B4D", size=17)),
+                                               tickfont=dict(color="#172B4D", size=15),
+                                               side="bottom", fixedrange=True),
+                                    yaxis=dict(title=dict(text="Actual status", font=dict(color="#172B4D", size=17)),
+                                               tickfont=dict(color="#172B4D", size=15),
+                                               autorange="reversed", fixedrange=True,
+                                               scaleanchor="x", scaleratio=1),
+                                    font=dict(size=15, color="#172B4D"),
+                                    paper_bgcolor="white", plot_bgcolor="white")
+                                st.markdown(f"**{_name} — capacity-breach confusion matrix**")
+                                st.plotly_chart(_fig, use_container_width=True, config={"displayModeBar": False},
+                                                key=f"archived_confusion_{_field}")
+                                st.caption(f"True negatives: {_tn:,} · False positives: {_fp:,} · "
+                                           f"False negatives: {_fn:,} · True positives: {_tp:,}. "
+                                           "Teal = correct, amber = false alarm, red = missed breach. Percentages are within each actual class; "
+                                           "numbers are held-out 15-minute intervals.")
+                        st.caption("LSTM detects more true breaches, although Random Forest produces slightly fewer false alarms.")
+                        st.markdown("#### Historical 24-hour prediction comparison")
+                        _day = _arch.loc[_arch["timestamp"].dt.normalize() == pd.Timestamp("2022-07-23")]
+                        st.caption("Historical one-step predictions and absolute errors for 23 July 2022.")
+                        if len(_day) == 96 and _day["timestamp"].diff().dropna().eq(pd.Timedelta(minutes=15)).all():
+                            _day_fig = go.Figure()
+                            _day_err = go.Figure()
+                            _day_fig.add_scatter(x=_day["timestamp"], y=_day["actual_kw"], name="Actual demand", line=dict(color="#172033", width=3.5))
+                            for _field, _name, _color, _dash in zip(("baseline_kw", "random_forest_kw", "xgboost_kw", "lstm_kw"), _plot_labels, _plot_colors, ("dot", "dash", "dashdot", "solid")):
+                                _err = (_day["actual_kw"]-_day[_field]).abs()
+                                _line = dict(color=_color, dash=_dash, width=2.6)
+                                _day_fig.add_scatter(x=_day["timestamp"], y=_day[_field], name=_name, line=_line)
+                                _day_err.add_scatter(x=_day["timestamp"], y=_err, name=f"{_name} (MAE {_err.mean():.2f} kW)", line=_line)
+                            _day_fig.add_hline(y=17, line_dash="dash", line_color="#DC2626", annotation_text="Planning threshold 17 kW", annotation_position="top left")
+                            _day_fig.add_hline(y=13.6, line_dash="dot", line_color="#D97706", annotation_text="Warning 13.6 kW", annotation_position="bottom left")
+                            for _panel, _title, _axis in ((_day_fig, "Actual versus predicted demand", "Demand (kW)"), (_day_err, "Absolute prediction error", "Absolute error (kW)")):
+                                _panel.update_layout(**_chart_layout)
+                                _panel.update_layout(title=dict(text=_title, x=0.02, y=0.98, font=dict(size=18)), height=440,
+                                    margin=dict(l=70, r=25, t=125, b=60),
+                                    legend=dict(orientation="h", x=0, xanchor="left", y=1.04, yanchor="bottom", font=dict(size=12)),
+                                    yaxis_title=_axis, xaxis_title="Historical time · 23 July 2022", hovermode="x unified")
+                                _panel.update_xaxes(tickformat="%H:%M", dtick=10800000, range=[_day["timestamp"].iloc[0], _day["timestamp"].iloc[-1]+pd.Timedelta(minutes=15)])
+                                _panel.update_yaxes(rangemode="tozero")
+                            st.plotly_chart(_day_fig, use_container_width=True, key="archived_day_demand_refined")
+                            st.plotly_chart(_day_err, use_container_width=True, key="archived_day_error_refined")
+                            st.caption("23 July 2022 · 96 historical one-step predictions; not a 24-hour-ahead recursive forecast.")
+                        else:
+                            st.info("A complete 24-hour comparison is not available for the selected historical day.")
+                        st.markdown("#### LSTM daily predictions within ±1 kW")
+                        _daily = _arch.assign(within=(_arch["actual_kw"]-_arch["lstm_kw"]).abs().le(1)).groupby(_arch["timestamp"].dt.normalize())["within"].agg(["mean","size"])
+                        _daily_fig = go.Figure(go.Scatter(x=_daily.index, y=100*_daily["mean"], mode="lines+markers", name="Daily share", line=dict(color="#0F766E"), customdata=_daily["size"], hovertemplate="%{x|%d %b %Y}: %{y:.1f}% (%{customdata} readings)<extra></extra>"))
+                        _daily_fig.add_hline(y=100*_daily["mean"].mean(), line_dash="dash", line_color="#D97706", annotation_text=f"Daily mean {100*_daily['mean'].mean():.1f}%")
+                        _daily_fig.update_layout(**_chart_layout, yaxis_title="Predictions within ±1 kW (%)")
+                        _daily_fig.update_yaxes(range=[0,105])
+                        _optivolt_plotly_chart(_daily_fig, use_container_width=True)
+                        st.caption(f"Overall reading-weighted share: {100*np.average(_daily['mean'], weights=_daily['size']):.1f}%. Daily mean weights each date equally; partial days may have fewer readings.")
+                        st.markdown("#### Historical observed demand profile")
+                        try:
+                            _history = load_real_depot_data("Bexleyheath").dropna(subset=["Timestamp","Demand_kW"])
+                            _peak_row = _history.loc[_history["Demand_kW"].idxmax()]
+                            _hist_fig = go.Figure(go.Scattergl(x=_history["Timestamp"], y=_history["Demand_kW"], mode="lines", name="Observed demand", line=dict(color="#2563EB", width=1)))
+                            _hist_fig.add_hline(y=17, line_dash="dash", line_color="#DC2626", annotation_text="Historical planning threshold 17 kW")
+                            _hist_fig.add_hline(y=13.6, line_dash="dash", line_color="#D97706", annotation_text="Historical warning 13.6 kW")
+                            _hist_fig.add_scatter(x=[_peak_row["Timestamp"]], y=[_peak_row["Demand_kW"]], mode="markers", marker=dict(color="#DC2626", symbol="diamond", size=12), name=f"Peak {_peak_row['Demand_kW']:.1f} kW")
+                            _hist_fig.update_layout(**_chart_layout, yaxis_title="Observed demand (kW)")
+                            _optivolt_plotly_chart(_hist_fig, use_container_width=True)
+                            st.caption("Full observed history, including training observations. Thresholds are the historical experiment settings, not current depot configuration.")
+                        except Exception:
+                            st.info("Historical demand profile is unavailable.")
 
                     st.caption("Training durations and held-out errors below use the latest experiment. Earlier archived LSTM training history is not substituted.")
                     _loss_image = Path(__file__).resolve().parent / "21_lstm_training_validation_loss.png"
@@ -8240,6 +8243,11 @@ elif nav_selection == "⚙️ Model Performance":
                     st.info("The archived held-out predictions CSV is missing required columns.")
             else:
                 st.warning("Latest held-out predictions are required for these diagnostics.")
+
+            for _image, _caption in (("peak.png", "Latest held-out peak detail"), ("scatter.png", "Latest held-out actual versus LSTM predictions")):
+                st.image(str(_latest_dir / _image), use_container_width=True)
+                st.caption(_caption)
+
 
         except Exception as _comparison_error:
             st.caption(f"Final comparison CSV could not be displayed: {_comparison_error}")
