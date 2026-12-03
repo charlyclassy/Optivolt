@@ -1135,17 +1135,19 @@ def _cached_synthetic_forecast(name, model_rev, data_rev, start_date, growth_pct
 
 
 
-def _sixty_day_profile(name, target_times, growth_pct=0):
+def _sixty_day_profile(name, target_times, growth_pct=0, forecast_hours=720):
     """Historical weekly quarter-hour profile, using up to the latest 60 full days.
 
     This is a statistical planning profile, not an LSTM trained with 5,760 inputs.
     """
     historical = _regular(observations(name)).sort_index()
     last = historical.index[-1]
+    required_days = 14 if forecast_hours <= 168 else 28 if forecast_hours <= 336 else 60
     cutoff = last - pd.Timedelta(days=60)
     recent = historical.loc[historical.index > cutoff].dropna()
-    if recent.empty or (recent.index[-1] - recent.index[0]) < pd.Timedelta(days=59):
-        raise ValueError('A 30-day planning forecast needs approximately 60 days of historical 15-minute readings. Upload more depot data.')
+    if (recent.empty or (recent.index[-1] - recent.index[0]) < pd.Timedelta(days=required_days-1)
+            or len(recent) < (required_days-1)*96):
+        raise ValueError(f'A {forecast_hours // 24}-day hybrid planning forecast needs approximately {required_days} days of historical 15-minute readings. Upload more depot data.')
     # A weekday/quarter-hour profile retains weekly charging patterns.
     keys = pd.MultiIndex.from_arrays(
         [recent.index.dayofweek, recent.index.hour * 4 + recent.index.minute // 15]
@@ -1176,8 +1178,8 @@ def _cached_extended_forecast(name, model_rev, data_rev, hours, start_date=None,
         return hist, short
     future_index = pd.date_range(short.index[-1] + pd.Timedelta(minutes=15),
                                  periods=remaining, freq='15min')
-    profile = _sixty_day_profile(name, future_index, growth_pct if start_date is not None else 0)
-    extended = pd.Series(profile, index=future_index, name='60-day historical demand profile (kW)')
+    profile = _sixty_day_profile(name, future_index, growth_pct if start_date is not None else 0, forecast_hours=int(hours))
+    extended = pd.Series(profile, index=future_index, name='Historical demand profile (kW)')
     return hist, pd.concat([short, extended])
 
 
@@ -1510,23 +1512,23 @@ def render_fast_forecast(name):
         cards([('Highest expected electricity demand', f'{peak:.2f} kW'), ('Maximum electricity available', f'{capacity:.1f} kW'), ('Maximum predicted capacity exceedance' if excess_kw > 0 else 'Minimum spare grid capacity', f'{excess_kw:.2f} kW' if excess_kw > 0 else f'{capacity-peak:.2f} kW'), ('Total electricity expected to be used', f'{energy_kwh:,.1f} kWh'), ('Predicted breach duration', f'{breach_hours:g} hours'), ('Busiest predicted time', peak_time.strftime('%d %b %H:%M'))])
 
         st.caption('Exposure is cumulative across 15-minute prediction intervals, not necessarily continuous. Historical evaluation does not guarantee future accuracy.')
-        try:
-            from forecast_ui import assessment
-        except ImportError:
-            assessment = None
-        if assessment is not None:
-            assessment(peak, capacity, int(warnings.sum()) * 15, int(breaches.sum()) * 15, depot=name)
-        else:
-            panel('Forecast Capacity Assessment',
-                  f'Warning threshold: {capacity * 0.8:.2f} kW. Warning exposure: {int(warnings.sum()) * 15} min. Breach exposure: {int(breaches.sum()) * 15} min. Forecasts are estimates, not measurements.',
-                  'critical' if breaches.any() else 'warning' if warnings.any() else 'normal')
+        # Presentation only: retain the original model outputs and saved forecast.
+        from streamlit.components.v1 import html as _assessment_frame
+        _status = ('Capacity exceeded' if peak > capacity else 'Capacity limit reached' if breaches.any() else 'Capacity warning predicted' if warnings.any() else 'Within configured capacity')
+        _tone = '#991b1b' if breaches.any() else '#92400e' if warnings.any() else '#166534'
+        _bg = '#fee2e2' if breaches.any() else '#fef3c7' if warnings.any() else '#dcfce7'
+        _duration = lambda n: f'{int(n)//60} h {int(n)%60:02d} min'
+        _items = [('Predicted peak', f'{peak:.2f} kW'), ('Grid capacity', f'{capacity:.2f} kW'), ('Warning threshold (80%)', f'{capacity*.8:.2f} kW'), ('Capacity shortfall' if peak > capacity else 'Remaining headroom', f'{abs(capacity-peak):.2f} kW'), ('Warning exposure', _duration(warning_hours*60)), ('Capacity exposure', _duration(breach_hours*60))]
+        _tiles = ''.join(f'<div class="tile"><span>{label}</span><strong>{value}</strong></div>' for label,value in _items)
+        _action = ('Review staggered charging, managed charging and the configured grid limit.' if breaches.any() else 'Monitor busy periods and consider staggered charging.' if warnings.any() else 'Continue monitoring demand and available headroom.')
+        _detail = f'{100*breaches.mean():.1f}% of forecast intervals at or above capacity. Peak: {peak_time:%d %b %H:%M}.'
+        _assessment_frame(f"""<style>body{{margin:0;font:16px Arial,sans-serif;color:#fff}} .outer{{background:#102a4c;border-radius:18px;padding:22px}} h2{{margin:0 0 8px;color:#94e5dd;font-size:24px}} .status{{background:{_bg};color:{_tone};padding:14px;border-radius:10px;margin:14px 0;line-height:1.5}} .grid{{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}} .tile{{background:#214668;border-radius:12px;padding:15px}} .tile span{{color:#a3e4de;display:block;font-size:14px}} .tile strong{{display:block;color:white;font-size:25px;margin-top:8px}} p{{line-height:1.5;margin:12px 0 0}} small{{color:#d5e5f5}} @media(max-width:600px){{.grid{{grid-template-columns:repeat(2,minmax(0,1fr))}}}}</style><div class="outer"><h2>Forecast Capacity Assessment</h2><small>{html.escape(str(name))} · {hours} hours</small><div class="status"><b>{_status}</b><br>{_detail}</div><div class="grid">{_tiles}</div><p><b style="color:#94e5dd">Recommended action:</b> {_action}</p><p><small>Exposure is cumulative. Forecasts are estimates, not measured overloads.</small></p></div>""", height=460, scrolling=True)
 
         fig = go.Figure()
         fig.add_trace(go.Scatter(
             x=pred.index, y=pred.values,
             name='LSTM 2 forecast' if method.startswith('Dedicated') else ('LSTM + historical-profile forecast' if hours > 72 else 'LSTM forecast'),
-            mode='lines', line=dict(color='#087F8C', width=4),
-            fill='tozeroy', fillcolor='rgba(8,127,140,0.12)',
+            mode='lines', line=dict(color='#087F8C', width=3, shape='linear'),
             hovertemplate='%{x|%d %b %Y %H:%M}<br>Prediction: %{y:.2f} kW<extra></extra>'))
         fig.add_trace(go.Scatter(
             x=[pred.index[0], pred.index[-1]], y=[capacity, capacity],
@@ -1536,6 +1538,13 @@ def render_fast_forecast(name):
             x=[pred.index[0], pred.index[-1]], y=[capacity * 0.8, capacity * 0.8],
             name='80% capacity warning', mode='lines', line=dict(color='#92400E', width=2.5, dash='dot'),
             hoverinfo='skip'))
+        # Highlight only actual predicted intervals above the configured limit.
+        fig.add_trace(go.Bar(x=pred.index, y=(pred-capacity).clip(lower=0),
+            base=capacity, width=15*60*1000, marker_color='rgba(220,38,38,0.16)',
+            name='Predicted excess', hoverinfo='skip'))
+        fig.add_trace(go.Scatter(x=[peak_time], y=[peak], mode='markers',
+            marker=dict(color='#B91C1C',size=10), name='Predicted peak',
+            hovertemplate='%{x|%d %b %H:%M}<br>Peak: %{y:.2f} kW<extra></extra>'))
         fig.update_layout(
             title=dict(text='Future demand prediction' if scenario else 'LSTM forecast after last observed interval',
                        font=dict(size=20, color='#0B1F3A')),
@@ -1553,6 +1562,17 @@ def render_fast_forecast(name):
             margin=dict(l=55, r=30, b=60, t=105),
         )
         st.plotly_chart(fig, use_container_width=True)
+        st.caption('Original 15-minute model predictions, joined by straight lines. No artificial demand spikes or smoothing added.')
+        with st.expander('Compare with recent observed demand'):
+            _recent = _regular(observations(name)).tail(96*7)
+            if len(_recent):
+                _observed_peak = float(_recent.max())
+                st.caption(f'Latest {len(_recent)} available readings: observed peak {_observed_peak:.2f} kW. Forecast peak {peak:.2f} kW. Different periods; this is a plausibility check, not an accuracy test.')
+                if peak > _observed_peak:
+                    st.warning('The predicted peak is higher than the recent observed peak. Review the input data, model and forecast horizon before relying on this estimate.')
+                _obs_fig = go.Figure(go.Scatter(x=_recent.index,y=_recent.values,mode='lines',line=dict(color='#475569',shape='linear'),name='Observed demand'))
+                _obs_fig.update_layout(height=320,template='plotly_white',yaxis_title='Demand (kW)',xaxis_title='Recorded date and time',margin=dict(l=50,r=20,t=20,b=50))
+                st.plotly_chart(_obs_fig,use_container_width=True)
         result_table = pd.DataFrame({
             'timestamp': pred.index, 'predicted_demand_kw': pred.values,
             'prediction_type': ['LSTM_2_direct' if method.startswith('Dedicated') else ('LSTM_1' if i < 72 * 4 else 'historical_profile') for i in range(len(pred))],
