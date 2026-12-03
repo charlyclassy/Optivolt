@@ -13,7 +13,6 @@ def render(selected=None):
       <div style="color:#e4f7ff;font-size:15px;margin-top:5px">Select data → Prepare → Choose method → Predict</div></div>''',unsafe_allow_html=True)
     st.markdown('### 1 · Select data source')
     source=st.radio('Data source', SOURCES, key='dw_data_source', label_visibility='collapsed')
-    names=dep.visible_depots()
     if source != SOURCES[0]:
         # Reuse the existing, tested upload / update and version-control functions.
         # The upload form owns validation, timestamp merging, and explicit model activation.
@@ -23,12 +22,15 @@ def render(selected=None):
         st.markdown('### 2 · Select a depot for prediction')
     else:
         st.markdown('### 2 · Choose depot and prediction method')
+    names = dep.visible_depots()
     default = selected if selected in names else (names[0] if names else None)
     if not names:
         st.warning('No depot data is available. Upload a depot dataset first.')
         return
     # Callbacks run before either selector is instantiated on the next run.
-    if st.session_state.get('dw_forecast_depot') not in names:
+    if selected in names:
+        st.session_state['dw_forecast_depot'] = selected
+    elif st.session_state.get('dw_forecast_depot') not in names:
         st.session_state['dw_forecast_depot'] = default
     def _change_depot():
         choice = st.session_state['dw_forecast_depot']

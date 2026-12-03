@@ -1139,19 +1139,21 @@ def sidebar() -> None:
     keys = list(app_settings["depots"])
     user = st.session_state["user"]
     with st.sidebar:
-        st.toggle('Show UKPN demonstration data', key='optivolt_demo_mode', value=False,
+        st.session_state.setdefault('optivolt_demo_mode', False)
+        st.toggle('Show UKPN demonstration data', key='optivolt_demo_mode',
                   help='Research examples for EPA demonstrations; not customer depot data.')
         st.markdown('<div class="dw-side-label">YOUR DEPOT</div>', unsafe_allow_html=True)
-        from optivolt_portfolio import available_depots
         import depot_updates as dep
         optivolt_choices = ["All 9 Depots"] + dep.visible_depots()
         previous = st.session_state.get("optivolt_portfolio_selection", "All 9 Depots")
         if previous not in optivolt_choices:
             st.session_state["optivolt_portfolio_selection"] = "All 9 Depots"
+        st.session_state["_ov_sidebar_depot_widget"] = st.session_state.get("optivolt_portfolio_selection", "All 9 Depots")
         def _sidebar_depot_changed():
             # Widget callbacks execute before the next page render, so synchronising
             # here avoids modifying an already-created Streamlit widget.
-            new_depot = st.session_state.get("optivolt_portfolio_selection")
+            new_depot = st.session_state.get("_ov_sidebar_depot_widget")
+            st.session_state["optivolt_portfolio_selection"] = new_depot
             if new_depot in dep.visible_depots():
                 st.session_state["dw_forecast_depot"] = new_depot
                 st.session_state["current_depot"] = new_depot
@@ -1159,7 +1161,7 @@ def sidebar() -> None:
                     st.session_state.pop(key, None)
 
         chosen = st.selectbox("Depot selection", optivolt_choices,
-                              key="optivolt_portfolio_selection", label_visibility="collapsed",
+                              key="_ov_sidebar_depot_widget", label_visibility="collapsed",
                               on_change=_sidebar_depot_changed)
         st.caption("Portfolio overview" if chosen == "All 9 Depots" else f"LSTM depot: {chosen}")
         # Keep the authenticated workspace setting in sync when a named built-in depot is chosen.
