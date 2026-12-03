@@ -103,56 +103,79 @@ def render(depot, heading='Latest forecast results'):
     above_warning = int((series >= capacity * .8).sum())
     st.caption(f"{depot} · {payload['model']} · version {payload.get('model_version', 'active')} · generated {payload['generated_at_utc'][:16].replace('T',' ')} UTC")
     peak_at = series.idxmax()
-    # Local, responsive styling: do not change the Overview page's other widgets.
-    forecast_metrics = [
-        ('Highest expected demand', f'{series.max():.2f} kW'),
-        ('Grid capacity', f'{capacity:.2f} kW'),
-        ('Maximum predicted exceedance', f'{max(0., float(series.max())-capacity):.2f} kW'),
-        ('Time above capacity', f'{exceed*.25:g} hours'),
+    def duration(count):
+        hours, minutes = divmod(count * 15, 60)
+        return f'{hours} h {minutes:02d} min'
+
+    shortfall = max(0., float(series.max()) - capacity)
+    metrics = [
+        ('Predicted peak', f'{series.max():.2f} kW', False),
+        ('Grid capacity', f'{capacity:.2f} kW', False),
+        ('Capacity shortfall', f'{shortfall:.2f} kW', bool(exceed)),
+        ('Time above capacity', duration(exceed), bool(exceed)),
     ]
     cards = ''.join(
-        '<div class="optivolt-forecast-metric">'
-        f'<div class="optivolt-forecast-label">{escape(label)}</div>'
-        f'<div class="optivolt-forecast-value">{escape(value)}</div>'
-        '</div>'
-        for label, value in forecast_metrics
+        f'<div class="ov-fc-metric"><div class="ov-fc-label">{escape(label)}</div>'
+        f'<div class="ov-fc-value" style="color:{"#FECACA" if risk else "#FFFFFF"}">{escape(value)}</div></div>'
+        for label, value, risk in metrics
     )
     st.markdown(
-        '<style>'
-        '.optivolt-forecast-metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:16px;margin:12px 0 18px}'
-        '.optivolt-forecast-metric{box-sizing:border-box;min-width:0;min-height:152px;padding:24px 22px;'
-        'border-radius:18px;background:linear-gradient(145deg,#11264A,#234A78);'
-        'border:1px solid #355D8C;box-shadow:0 10px 25px rgba(17,38,74,.13)}'
-        '.optivolt-forecast-label{color:#C5D9F5;font-size:16px;line-height:1.4;overflow-wrap:anywhere}'
-        '.optivolt-forecast-value{color:#FFFFFF;font-size:clamp(25px,2.6vw,43px);font-weight:750;'
-        'line-height:1.25;margin-top:16px;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}'
-        '@media(max-width:1100px){.optivolt-forecast-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}}'
-        '@media(max-width:550px){.optivolt-forecast-metrics{grid-template-columns:1fr}}'
-        '</style><div class="optivolt-forecast-metrics">' + cards + '</div>',
-        unsafe_allow_html=True,
-    )
-    st.caption(f'Forecast peak expected: {peak_at:%d %b %Y at %H:%M} · Forecast window: {times.min():%d %b %Y %H:%M} to {times.max():%d %b %Y %H:%M}')
+        '<style>.ov-fc-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px;margin:12px 0}'
+        '.ov-fc-metric{background:#153457;border:1px solid #355D8C;border-radius:16px;padding:20px;min-width:0;display:flex;flex-direction:column;justify-content:space-between;gap:12px}'
+        '.ov-fc-grid .ov-fc-label{color:#A5E8E2!important;font-size:16px;line-height:1.4}'
+        '.ov-fc-grid .ov-fc-value{font-size:clamp(22px,2.1vw,34px);font-weight:750;line-height:1.25;overflow-wrap:anywhere}'
+        '@media(max-width:1100px){.ov-fc-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}'
+        '@media(max-width:550px){.ov-fc-grid{grid-template-columns:1fr}}</style>'
+        '<div class="ov-fc-grid">'+cards+'</div>', unsafe_allow_html=True)
+    st.caption(f'Forecast peak: {peak_at:%d %b %Y at %H:%M} · Forecast window: {times.min():%d %b %Y %H:%M} to {times.max():%d %b %Y %H:%M}')
     if exceed:
-        st.warning(f'Predicted demand could exceed the depot grid limit for {exceed * .25:g} hours. '
-                   f'At its busiest, the depot may need {max(0., float(series.max()) - capacity):.2f} kW '
-                   'more than the configured capacity. Consider staggering vehicle charging, '
-                   'reducing peak charging, and checking the configured grid limit. '
-                   'This is a forecast, not a measured overload.')
+        title, colour, bg = 'Capacity exceeded — predicted risk', '#991B1B', '#FEE2E2'
+        detail = f'Projected demand exceeds the grid limit by up to {shortfall:.2f} kW, for {duration(exceed)} cumulatively.'
+        action = 'Consider staggered charging, managed charging and a review of the configured grid capacity.'
     elif above_warning:
-        st.info(f'Predicted demand stays within grid capacity, but reaches at least 80% of '
-                f'the limit for {above_warning * .25:g} hours. Consider monitoring busy charging periods.')
+        title, colour, bg = 'Capacity warning predicted', '#92400E', '#FEF3C7'
+        detail = f'Demand remains within capacity but reaches the 80% warning threshold for {duration(above_warning)} cumulatively.'
+        action = 'Monitor busy charging periods and consider staggered charging.'
     else:
-        st.success('Predicted demand stays below 80% of the configured grid capacity during this forecast.')
-    st.caption(f'Total predicted electricity use: {series.sum() * .25:.1f} kWh. '
-               'These results are saved predictions, not live meter readings.')
+        title, colour, bg = 'Within planning limits', '#166534', '#DCFCE7'
+        detail = 'Predicted demand stays below the 80% warning threshold.'
+        action = 'Continue routine monitoring.'
+    st.markdown(f'<div style="background:{bg};border:1px solid {colour};border-left:6px solid {colour};border-radius:14px;padding:18px 22px;margin:12px 0">'
+                f'<div style="color:{colour}!important;font-size:21px;font-weight:750;margin-bottom:8px">{escape(title)}</div>'
+                f'<div style="color:{colour}!important;line-height:1.6">{escape(detail)}</div>'
+                f'<div style="color:{colour}!important;margin-top:8px"><strong style="color:{colour}!important">Recommended action:</strong> {escape(action)}</div>'
+                f'<div style="color:{colour}!important;font-size:14px;margin-top:8px">Forecast estimate, not a measured overload.</div></div>', unsafe_allow_html=True)
+    st.caption(f'Total predicted electricity use: {series.sum() * .25:.1f} kWh. Saved predictions, not live meter readings.')
     fig = go.Figure()
-    fig.add_scatter(x=series.index, y=series.values, mode='lines', name='Predicted demand', line=dict(color='#087F8C', width=3))
-    fig.add_hline(y=capacity, line_dash='dash', line_color='#DC2626', annotation_text='Grid capacity')
-    fig.add_hline(y=capacity * .8, line_dash='dot', line_color='#D97706', annotation_text='80% warning')
-    fig.update_layout(height=330, font=dict(size=15,color='#14243B'), paper_bgcolor='#FFFFFF', plot_bgcolor='#F7FAFF',
-                      margin=dict(l=50,r=30,t=30,b=50), xaxis_title='Date and time', yaxis_title='Demand (kW)',
-                      xaxis=dict(gridcolor='#E2E8F0'), yaxis=dict(gridcolor='#E2E8F0'), hovermode='x unified')
+    upper = max(float(series.max()), capacity) * 1.12 if max(float(series.max()), capacity)>0 else 1
+    if exceed:
+        fig.add_hrect(y0=capacity, y1=upper, fillcolor='#FEE2E2', opacity=.45, line_width=0, layer='below')
+    fig.add_scatter(x=series.index, y=series.values, mode='lines', name='Predicted demand', line=dict(color='#087F8C', width=3, shape='linear'))
+    for level, label, color, dash in [(capacity, f'Grid capacity ({capacity:g} kW)', '#DC2626', 'dash'), (capacity*.8, f'Warning ({capacity*.8:g} kW)', '#D97706', 'dot')]:
+        fig.add_scatter(x=[times.min(), times.max()], y=[level,level], mode='lines', name=label, line=dict(color=color,dash=dash,width=2), hoverinfo='skip')
+    fig.add_scatter(x=[peak_at], y=[float(series.max())], mode='markers', name='Predicted peak', marker=dict(color='#087F8C',size=10,line=dict(color='white',width=2)), hovertemplate='Peak: %{y:.2f} kW<extra></extra>')
+    fig.update_layout(title='Forecast demand and grid capacity', height=430, font=dict(size=15,color='#14243B'), paper_bgcolor='#FFFFFF', plot_bgcolor='#F7FAFF',
+                      margin=dict(l=60,r=25,t=65,b=90), xaxis_title='Date and time', yaxis_title='Demand (kW)',
+                      legend=dict(orientation='h',y=-.23,x=0), xaxis=dict(gridcolor='#E2E8F0',range=[times.min(),times.max()]),
+                      yaxis=dict(gridcolor='#E2E8F0',range=[min(0,float(series.min())),upper]), hovermode='x unified')
     st.plotly_chart(fig, use_container_width=True)
+    st.caption('Original 15-minute predictions joined by straight lines. Exposure duration is cumulative, not necessarily continuous.')
+    with st.expander('Compare with recent observed demand', expanded=False):
+        try:
+            import depot_updates as dep
+            recent = dep.observations(depot).sort_values('timestamp').tail(96*7)
+            if not recent.empty:
+                observed_peak = float(recent['demand_kw'].max())
+                st.caption(f'Latest {len(recent):,} available observations: peak {observed_peak:.2f} kW; forecast peak {series.max():.2f} kW. Different periods — a plausibility check, not an accuracy test.')
+                if series.max() > observed_peak:
+                    st.warning('Forecast peak exceeds the recent observed peak. Review model reliability and input data before relying on this estimate.')
+                observed_fig = go.Figure(go.Scatter(x=recent['timestamp'], y=recent['demand_kw'], mode='lines', name='Observed demand', line=dict(color='#475569',shape='linear')))
+                observed_fig.update_layout(template='plotly_white',height=320,yaxis_title='Demand (kW)',xaxis_title='Recorded date and time',margin=dict(l=55,r=20,t=25,b=55))
+                st.plotly_chart(observed_fig,use_container_width=True)
+            else:
+                st.info('No recent observations available.')
+        except (OSError, ValueError, KeyError, TypeError):
+            st.info('Recent observations are unavailable for this depot.')
     table = pd.DataFrame({'Date and time':times, 'Predicted demand (kW)':series.values.round(2),
                           'Grid capacity status':['Exceeded' if v>capacity else 'Within limit' for v in series.values]})
     with st.expander('Forecast values and grid capacity', expanded=False):
