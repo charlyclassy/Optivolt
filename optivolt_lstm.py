@@ -8083,8 +8083,9 @@ elif nav_selection == "⚙️ Model Performance":
 
             _balanced_fig = go.Figure()
             for _i, (_label, _value, _color) in enumerate(zip(_plot_labels, 100*_plot_cmp["Balanced_Accuracy"], _plot_colors)):
-                _balanced_fig.add_trace(go.Indicator(mode="gauge+number", value=float(_value), number=dict(suffix="%", valueformat=".1f"), title=dict(text=_label), gauge=dict(axis=dict(range=[0,100]), bar=dict(color=_color), bgcolor="#E2E8F0"), domain=dict(x=[(_i%2)*.52, (_i%2)*.52+.46], y=[.55,.98] if _i<2 else [0,.43])))
+                _balanced_fig.add_trace(go.Indicator(mode="gauge+number", value=float(_value), number=dict(suffix="%", valueformat=".1f"), title=dict(text=_label), gauge=dict(axis=dict(range=[0,100]), bar=dict(color=_color), bgcolor="#E2E8F0"), domain=dict(x=[(_i%2)*.52, (_i%2)*.52+.46], y=[.60,.92] if _i<2 else [.05,.37])))
             _balanced_fig.update_layout(**_chart_layout, title="Balanced accuracy for capacity-breach detection")
+            _balanced_fig.update_layout(height=760, margin=dict(t=100, b=65, l=45, r=45), title=dict(y=0.98, yanchor="top"))
             _optivolt_plotly_chart(_balanced_fig, use_container_width=True)
             # Decision-focused commentary is available on demand, not shown by default.
             with st.expander("Interpret model performance plots · decision guidance", expanded=False):
@@ -8143,8 +8144,8 @@ elif nav_selection == "⚙️ Model Performance":
                     _limit = 17.0
                     st.markdown("#### 1. Capacity-breach confusion matrices — 17.0 kW")
                     st.caption("Same held-out observations and threshold for every model. Rows are actual status; columns are predicted status.")
-                    # Full-width tabs prevent cramped labels and tiny heatmap cells.
-                    _cm_tabs = st.tabs(_plot_order)
+                    # Show all four matrices without hidden tabs.
+                    _cm_tabs = [*st.columns(2), *st.columns(2)]
                     for _tab, _name, _field in zip(_cm_tabs,
                             tuple(_plot_order),
                             ("baseline_kw", "random_forest_kw", "xgboost_kw", "lstm_kw")):
@@ -8179,6 +8180,7 @@ elif nav_selection == "⚙️ Model Performance":
                     st.caption("LSTM detects more true breaches, although Random Forest produces slightly fewer false alarms.")
                     st.markdown("#### Historical 24-hour prediction comparison")
                     _day = _arch.loc[_arch["timestamp"].dt.normalize() == pd.Timestamp("2022-07-23")]
+                    st.caption("Historical one-step predictions and absolute errors for 23 July 2022.")
                     if len(_day) == 96 and _day["timestamp"].diff().dropna().eq(pd.Timedelta(minutes=15)).all():
                         _day_fig = go.Figure()
                         _day_err = go.Figure()
@@ -8188,6 +8190,7 @@ elif nav_selection == "⚙️ Model Performance":
                             _day_fig.add_scatter(x=_day["timestamp"], y=_day[_field], name=_name, line=dict(color=_color))
                             _day_err.add_scatter(x=_day["timestamp"], y=_err, name=f"{_name} (MAE {_err.mean():.2f} kW)", line=dict(color=_color))
                         _day_fig.add_hline(y=17, line_dash="dash", line_color="#DC2626", annotation_text="Experiment threshold 17 kW")
+                        _day_fig.add_hline(y=13.6, line_dash="dot", line_color="#D97706", annotation_text="Historical warning 13.6 kW")
                         _day_fig.update_layout(**_chart_layout, yaxis_title="Demand (kW)")
                         _day_err.update_layout(**_chart_layout, yaxis_title="Absolute error (kW)")
                         _optivolt_plotly_chart(_day_fig, use_container_width=True)
@@ -8203,20 +8206,19 @@ elif nav_selection == "⚙️ Model Performance":
                     _daily_fig.update_yaxes(range=[0,105])
                     _optivolt_plotly_chart(_daily_fig, use_container_width=True)
                     st.caption(f"Overall reading-weighted share: {100*np.average(_daily['mean'], weights=_daily['size']):.1f}%. Daily mean weights each date equally; partial days may have fewer readings.")
-                    with st.expander("Historical observed demand profile", expanded=False):
-                        try:
-                            _history = load_real_depot_data("Bexleyheath").dropna(subset=["Timestamp","Demand_kW"])
-                            _peak_row = _history.loc[_history["Demand_kW"].idxmax()]
-                            _hist_fig = go.Figure(go.Scattergl(x=_history["Timestamp"], y=_history["Demand_kW"], mode="lines", name="Observed demand", line=dict(color="#2563EB", width=1)))
-                            _hist_fig.add_hline(y=17, line_dash="dash", line_color="#DC2626", annotation_text="Historical planning threshold 17 kW")
-                            _hist_fig.add_hline(y=13.6, line_dash="dash", line_color="#D97706", annotation_text="Historical warning 13.6 kW")
-                            _hist_fig.add_scatter(x=[_peak_row["Timestamp"]], y=[_peak_row["Demand_kW"]], mode="markers", marker=dict(color="#DC2626", symbol="diamond", size=12), name=f"Peak {_peak_row['Demand_kW']:.1f} kW")
-                            _hist_fig.update_layout(**_chart_layout, yaxis_title="Observed demand (kW)")
-                            _optivolt_plotly_chart(_hist_fig, use_container_width=True)
-                            st.caption("Full observed history, including training observations. Thresholds are the historical experiment settings, not current depot configuration.")
-                        except Exception:
-                            st.info("Historical demand profile is unavailable.")
-
+                    st.markdown("#### Historical observed demand profile")
+                    try:
+                        _history = load_real_depot_data("Bexleyheath").dropna(subset=["Timestamp","Demand_kW"])
+                        _peak_row = _history.loc[_history["Demand_kW"].idxmax()]
+                        _hist_fig = go.Figure(go.Scattergl(x=_history["Timestamp"], y=_history["Demand_kW"], mode="lines", name="Observed demand", line=dict(color="#2563EB", width=1)))
+                        _hist_fig.add_hline(y=17, line_dash="dash", line_color="#DC2626", annotation_text="Historical planning threshold 17 kW")
+                        _hist_fig.add_hline(y=13.6, line_dash="dash", line_color="#D97706", annotation_text="Historical warning 13.6 kW")
+                        _hist_fig.add_scatter(x=[_peak_row["Timestamp"]], y=[_peak_row["Demand_kW"]], mode="markers", marker=dict(color="#DC2626", symbol="diamond", size=12), name=f"Peak {_peak_row['Demand_kW']:.1f} kW")
+                        _hist_fig.update_layout(**_chart_layout, yaxis_title="Observed demand (kW)")
+                        _optivolt_plotly_chart(_hist_fig, use_container_width=True)
+                        st.caption("Full observed history, including training observations. Thresholds are the historical experiment settings, not current depot configuration.")
+                    except Exception:
+                        st.info("Historical demand profile is unavailable.")
 
                     st.caption("Training durations and held-out errors below use the latest experiment. Earlier archived LSTM training history is not substituted.")
                     _loss_image = Path(__file__).resolve().parent / "21_lstm_training_validation_loss.png"
