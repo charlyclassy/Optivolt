@@ -3752,6 +3752,120 @@ if not st.session_state.get("user") or not st.session_state.get("authenticated")
     st.error("Sign in through the main Optivolt workspace.")
     st.stop()
 
+# Registered-depot archive must never fall through to the bundled depot pipeline.
+if (st.session_state.get("_optivolt_requested_section") == "📜 Archive History"
+        and st.session_state.get("_optivolt_integrated_navigation")
+        and st.session_state["current_depot"] not in REAL_DEPOTS):
+    import depot_updates as _archive_dep
+    import json as _archive_json
+    _archive_target = st.session_state["current_depot"]
+    st.sidebar.caption(f"Active depot: {_archive_target} (main sidebar selector)")
+    st.title("📜 Archive History")
+    st.caption(f"Selected depot: {_archive_target} · Saved historical evaluation")
+    if _archive_target not in _archive_dep.visible_depots():
+        st.warning("Selected depot is unavailable. Review Depot Setup.")
+        st.stop()
+    try:
+        _archive_active = _archive_dep.registry().get(_archive_target, {}).get("active")
+        _archive_versions = _archive_dep.available_versions(_archive_target)
+        if not _archive_versions:
+            st.info("No saved evaluation is available for this depot. Train and evaluate a model in Depot Setup.")
+            st.stop()
+        _archive_version = st.selectbox("Saved evaluation version", _archive_versions,
+            index=_archive_versions.index(_archive_active) if _archive_active in _archive_versions else 0,
+            key=f"registered_archive_version_{_archive_target}")
+        _archive_path = _archive_dep.depot_dir(_archive_target) / "versions" / _archive_version / "metadata.json"
+        if not _archive_path.is_file():
+            st.info("No saved evaluation metadata is available for this version.")
+            st.stop()
+        _archive_meta = _archive_json.loads(_archive_path.read_text(encoding="utf-8"))
+        if _archive_meta.get("depot") != _archive_target or not _archive_meta.get("candidate_metrics"):
+            st.warning("Verified evaluation results are unavailable for this depot and version.")
+            st.stop()
+        st.metric("Held-out observations", f"{int(_archive_meta.get('heldout_rows', 0)):,}")
+        st.caption(f"Model version: {_archive_version} · Historical data through: {_archive_meta.get('data_through', 'Not recorded')}")
+        st.dataframe(pd.DataFrame([_archive_meta["candidate_metrics"]]), hide_index=True, use_container_width=True)
+        st.info("This model version stores summary evaluation metrics, not individual timestamped predictions and residuals. A row-level historical archive is not available. No other depot's data is substituted.")
+    except Exception as _archive_exc:
+        st.error(f"Archive unavailable for {_archive_target}: {_archive_exc}")
+    st.stop()
+
+# Registered-depot performance uses saved depot-specific evaluation evidence.
+if (st.session_state.get("_optivolt_requested_section") == "⚙️ Model Performance"
+        and st.session_state.get("_optivolt_integrated_navigation")
+        and st.session_state["current_depot"] not in REAL_DEPOTS):
+    import depot_updates as _perf_dep
+    import json as _perf_json
+    _target = st.session_state["current_depot"]
+    st.title(f"Model Performance · {_target}")
+    if _target not in _perf_dep.visible_depots():
+        st.warning("The selected depot is not available. Review Depot Setup.")
+        st.stop()
+    try:
+        _record = _perf_dep.registry().get(_target, {})
+        _active = _record.get("active", "Not activated")
+        _versions = _perf_dep.available_versions(_target)
+        _cap, _warn = _perf_dep.configured_thresholds(_target)
+        st.caption(f"Selected depot: {_target} · Active model: {_active} · Current planning threshold: {_cap:g} kW")
+        if not _versions:
+            st.info("No saved depot-specific training evaluation is available. Train and evaluate a model in Depot Setup. No other depot's results are substituted.")
+            st.stop()
+        _version = st.selectbox("Saved evaluation version", _versions,
+            index=_versions.index(_active) if _active in _versions else 0,
+            key=f"registered_performance_version_{_target}")
+        _meta_path = _perf_dep.depot_dir(_target) / "versions" / _version / "metadata.json"
+        if not _meta_path.is_file():
+            st.info("No saved held-out evaluation metadata is available for this model version.")
+            st.stop()
+        _meta = _perf_json.loads(_meta_path.read_text(encoding="utf-8"))
+        if _meta.get("depot") != _target or not _meta.get("candidate_metrics"):
+            st.warning("Verified evaluation results for this depot and version are unavailable.")
+            st.stop()
+        _rows = [{"Model": f"LSTM {_version}", **_meta["candidate_metrics"]}]
+        for _label, _key in [("Previous active model", "previous_active_metrics"),
+                             ("Previous-day baseline", "previous_day_baseline_metrics")]:
+            if _meta.get(_key):
+                _rows.append({"Model": _label, **_meta[_key]})
+        _results = pd.DataFrame(_rows)
+        st.markdown("### Saved held-out evaluation results")
+        st.caption("Recorded at training time; changing the current capacity does not recalculate these saved breach metrics. No retraining occurs on this page.")
+        _candidate = _meta["candidate_metrics"]
+        _baseline = _meta.get("previous_day_baseline_metrics") or {}
+        def _saved_number(record, key):
+            try:
+                v = float(record.get(key))
+                return v if np.isfinite(v) else None
+            except (TypeError, ValueError):
+                return None
+        _tiles = []
+        for _metric, _label, _unit in [("MAE (kW)", "Average absolute error", " kW"), ("RMSE (kW)", "Root mean squared error", " kW"), ("R²", "Explained variation (R²)", ""), ("Breach recall (%)", "Capacity-breach recall", "%")]:
+            _v = _saved_number(_candidate, _metric)
+            _base = _saved_number(_baseline, _metric)
+            _value = f"{_v:.2f}{_unit}" if _v is not None else "Not recorded"
+            _detail = f"Previous-day baseline: {_base:.2f}{_unit}" if _base is not None else "Saved held-out evaluation"
+            if _metric in ("MAE (kW)", "RMSE (kW)") and _v is not None and _base is not None and _base > 0:
+                _change = 100 * (_base - _v) / _base
+                _detail += f" · {abs(_change):.1f}% {'lower' if _change >= 0 else 'higher'} error"
+            _tiles.append(f'<div style="background:#23496d;padding:18px;border-radius:12px;flex:1 1 220px"><div style="color:#a5e8e3;font-size:14px">{_html_escape(_label)}</div><div style="color:white;font-size:29px;font-weight:750;margin:8px 0">{_html_escape(_value)}</div><div style="color:#dce8f5;font-size:13px">{_html_escape(_detail)}</div></div>')
+        st.markdown(f'<div style="background:#173557;color:white;padding:22px;border-radius:16px;margin:12px 0"><div style="font-size:23px;font-weight:750;color:white">Held-out model evaluation · {_html_escape(_target)}</div><div style="color:#cbdced;margin:8px 0 18px">Saved LSTM version {_html_escape(_version)} · One-step demand prediction</div><div style="display:flex;flex-wrap:wrap;gap:12px">{"".join(_tiles)}</div></div>', unsafe_allow_html=True)
+        st.markdown("#### Full evaluation results")
+        st.dataframe(_results, hide_index=True, use_container_width=True)
+        st.markdown("#### Model comparison charts")
+        _chart_metrics = [m for m in ("MAE (kW)", "RMSE (kW)", "R²", "Breach recall (%)", "False alarm ratio (%)") if m in _results and _results[m].notna().any()]
+        for _start in range(0, len(_chart_metrics), 2):
+            for _col, _metric in zip(st.columns(2), _chart_metrics[_start:_start+2]):
+                with _col:
+                    _plot = _results[["Model", _metric]].copy()
+                    _plot[_metric] = pd.to_numeric(_plot[_metric], errors="coerce")
+                    _plot = _plot.dropna()
+                    _fig = go.Figure(go.Bar(x=_plot["Model"], y=_plot[_metric], marker_color=["#0F827F" if str(n).startswith("LSTM ") else "#64748B" if n == "Previous-day baseline" else "#2563EB" for n in _plot["Model"]], text=[f"{v:.3g}" for v in _plot[_metric]], textposition="outside", cliponaxis=False))
+                    _fig.update_layout(title=_metric, height=300, margin=dict(l=45,r=20,t=55,b=65), paper_bgcolor="#FFFFFF", plot_bgcolor="#FFFFFF", font=dict(color="#172033"), yaxis=dict(rangemode="tozero",gridcolor="#E2E8F0"), xaxis=dict(tickfont=dict(size=11)))
+                    st.plotly_chart(_fig, use_container_width=True, config={"displayModeBar":False})
+        st.caption("These are saved one-step evaluation results, not validated multi-day forecasts. Baseline coverage may differ; see observation counts. Peak-demand MAE and training duration are not recorded in this metadata.")
+    except Exception as _exc:
+        st.error(f"Model Performance unavailable for {_target}: {_exc}")
+    st.stop()
+
 with st.sidebar:
     st.markdown(
         f"""
@@ -3777,6 +3891,25 @@ with st.sidebar:
     )
     # Built-in project depots are protected; uploaded depots are appended.
     uploaded_registry = st.session_state.get("uploaded_depots_registry", {})
+    _planning_registered = False
+    if (st.session_state.get("_optivolt_requested_section") == "🚗 Scenario Analysis"
+            and st.session_state.get("_optivolt_integrated_navigation")
+            and st.session_state["current_depot"] not in REAL_DEPOTS):
+        import depot_updates as _planning_dep
+        _target = st.session_state["current_depot"]
+        if _target not in _planning_dep.visible_depots():
+            st.error(f"Selected depot {_target} is not available for planning.")
+            st.stop()
+        try:
+            _path = _planning_dep.data_path(_target)
+            if _path is None or not _path.is_file():
+                raise ValueError("Upload historical readings before planning.")
+            _capacity, _warning = _planning_dep.configured_thresholds(_target)
+            uploaded_registry = {_target: {"data_file": str(_path), "capacity_kw": _capacity, "warning_kw": _warning}}
+            _planning_registered = True
+        except Exception as _exc:
+            st.error(f"Planning unavailable for {_target}: {_exc}")
+            st.stop()
     uploaded_depot_names = sorted(uploaded_registry.keys())
     depot_options = REAL_DEPOTS.copy() + [
         name for name in uploaded_depot_names if name not in REAL_DEPOTS
@@ -3880,7 +4013,7 @@ try:
         active_uploaded_df = (
             st.session_state.get("uploaded_df")
             if st.session_state["current_depot"]
-            in st.session_state.get("uploaded_depots_registry", {})
+            in uploaded_registry
             else None
         )
 
@@ -3894,7 +4027,7 @@ try:
             else None
         )
 
-        if active_pipeline_in_session is not None:
+        if active_pipeline_in_session is not None and not _planning_registered:
             pipeline = dict(active_pipeline_in_session)
             requested_horizon = int(st.session_state["forecast_horizon"])
             current_pipeline_horizon = int(
@@ -3944,22 +4077,30 @@ try:
                     if active_uploaded_df is None or active_uploaded_df.empty:
                         st.warning("This depot has no saved readings. Upload data before planning.")
                         st.stop()
-                    _observations = _standardise_input(active_uploaded_df)["Demand_kW"].sort_index().dropna()
+                    _observations = (_planning_dep._regular(_planning_dep.observations(_depot))
+                                     if _planning_registered else _standardise_input(active_uploaded_df)["Demand_kW"].sort_index().dropna())
                     _observations = _observations[~_observations.index.duplicated(keep="last")]
                     _cap = float(st.session_state["grid_limit"])
                     st.markdown("### Depot Data & Forecasting Model")
                     _optivolt_info_cards([("SELECTED DEPOT", _depot),
                         ("HISTORICAL READINGS", f"{len(_observations):,}"),
                         ("GRID CAPACITY", f"{_cap:.1f} kW"),
-                        ("MODEL STATUS", "Source required")])
-                    st.warning("No active LSTM has been trained for this depot. Choose a saved source model explicitly to generate a transfer forecast.")
+                        ("MODEL STATUS", "Active saved model" if _planning_registered and all(p.is_file() for p in _planning_dep.active_paths(_depot)) else "Source required")])
+                    _native = _planning_registered and all(p.is_file() for p in _planning_dep.active_paths(_depot))
+                    if _planning_registered and not _native:
+                        st.warning("No active saved LSTM is available for this depot. Activate a compatible model in Depot Setup before planning.")
+                        st.stop()
+                    if _native:
+                        st.caption(f"Historical data: uploaded readings for {_depot} · Model: active saved LSTM for {_depot} (may be transferred).")
+                    else:
+                        st.warning("No active LSTM has been trained for this depot. Choose a saved source model explicitly to generate a transfer forecast.")
                     _sources = [
                         _name for _name in sorted(set(REAL_DEPOTS) | set(st.session_state.get("uploaded_depots_registry", {})))
                         if _name != _depot
                         and (MODEL_DIR / f"{_model_slug(_name)}.keras").is_file()
                         and (MODEL_DIR / f"{_model_slug(_name)}_scalers.npz").is_file()
                     ]
-                    _source = st.selectbox("Borrow a saved LSTM trained on", ["Select a source depot"] + _sources,
+                    _source = _depot if _native else st.selectbox("Borrow a saved LSTM trained on", ["Select a source depot"] + _sources,
                                            key="uploaded_planning_source")
                     _hours = st.selectbox("Forecast duration", [24, 48, 72, 168, 336, 720], key="uploaded_planning_hours",
                                           format_func=lambda n: f"{n} hours")
@@ -3988,12 +4129,12 @@ try:
                     _valid_seed = len(_observations) >= LSTM_LOOKBACK and bool(np.all(
                         np.diff(_observations.index[-LSTM_LOOKBACK:].asi8) == _interval.value))
                     if not _valid_seed:
-                        st.info("A forecast requires 96 consecutive valid 15-minute readings at the end of the uploaded history.")
-                    if not _sources:
+                        st.warning("The latest 24-hour input window is incomplete after 15-minute alignment. Upload valid consecutive readings covering the latest 24 hours in Depot Setup, then return here. Missing demand is not filled.")
+                    if not _sources and not _native:
                         st.info("No compatible saved source-model artifacts are currently available.")
                     # Optional transfer evaluation: uses this depot's observed targets,
                     # not the source depot's archived model-comparison metrics.
-                    if _source != "Select a source depot":
+                    if not _native and _source != "Select a source depot":
                         if st.button("Evaluate borrowed LSTM on this depot's readings",
                                      key="uploaded_planning_transfer_evaluate"):
                             try:
@@ -4047,24 +4188,28 @@ try:
                             st.line_chart(pd.DataFrame({"Observed (kW)": _transfer["actual"],
                                                         "Borrowed LSTM (kW)": _transfer["predicted"]},
                                                        index=_transfer["timestamps"]))
-                    if st.button("Generate borrowed-model forecast", type="primary",
+                    if st.button("Generate baseline forecast" if _native else "Generate borrowed-model forecast", type="primary",
                                  disabled=(_source == "Select a source depot" or not _valid_seed),
                                  key="uploaded_planning_generate"):
                         try:
                             with st.spinner(f"Forecasting {_depot} with the {_source}-trained model..."):
                                 _signature = _saved_lstm_artifact_signature(_source)
-                                if _signature is None:
+                                if _native:
+                                    _, _forecast = _planning_dep._cached_extended_forecast(_depot, _planning_dep.model_revision(_depot), _planning_dep.dataset_revision(_depot), _hours, run_id=__import__("time").time_ns())
+                                    _times, _values = _forecast.index, _forecast.to_numpy()
+                                elif _signature is None:
                                     raise FileNotFoundError("The selected source model or scalers are no longer available.")
-                                _borrow_model, _borrow_scalers, _ = _load_saved_builtin_model(_source, _signature)
-                                if tuple(_borrow_model.input_shape[1:]) != (LSTM_LOOKBACK, 1):
-                                    raise ValueError("The source LSTM is not compatible with 96-reading demand windows.")
-                                if not all(k in _borrow_scalers for k in ("x_scaler", "y_scaler")):
-                                    raise ValueError("The source model's demand scalers are unavailable.")
-                                _times, _values = _recursive_forecast(_borrow_model, _observations,
-                                                                       _borrow_scalers, _hours)
+                                if not _native:
+                                    _borrow_model, _borrow_scalers, _ = _load_saved_builtin_model(_source, _signature)
+                                    if tuple(_borrow_model.input_shape[1:]) != (LSTM_LOOKBACK, 1):
+                                        raise ValueError("The source LSTM is not compatible with 96-reading demand windows.")
+                                    if not all(k in _borrow_scalers for k in ("x_scaler", "y_scaler")):
+                                        raise ValueError("The source model's demand scalers are unavailable.")
+                                    _times, _values = _recursive_forecast(_borrow_model, _observations,
+                                                                           _borrow_scalers, _hours)
                             st.session_state["uploaded_planning_result"] = {
                                 "depot": _depot, "source": _source, "hours": _hours,
-                                "source_artifacts": _saved_lstm_artifact_signature(_source),
+                                "source_artifacts": _planning_dep.model_revision(_depot) if _native else _saved_lstm_artifact_signature(_source),
                                 "times": _times, "values": _values,
                                 "history_end": str(_observations.index.max()),
                                 "history_fingerprint": hashlib.sha256(
@@ -4077,7 +4222,7 @@ try:
                     if (_result and _result["depot"] == _depot and _result["source"] == _source
                             and _result["hours"] == _hours
                             and _result.get("source_artifacts") is not None
-                            and _result.get("source_artifacts") == _saved_lstm_artifact_signature(_source)
+                            and _result.get("source_artifacts") == (_planning_dep.model_revision(_depot) if _native else _saved_lstm_artifact_signature(_source))
                             and _result["history_end"] == str(_observations.index.max())
                             and _result.get("history_fingerprint") == hashlib.sha256(
                                 pd.util.hash_pandas_object(_observations, index=True).values.tobytes()
@@ -4109,7 +4254,7 @@ try:
                         _m1.metric("Forecast peak", f"{np.max(_base):.2f} kW")
                         _m2.metric("Growth-adjusted peak", f"{np.max(_scenario):.2f} kW")
                         _m3.metric("Intervals above capacity", str(int(np.sum(_scenario > _cap))))
-                        _chart = pd.DataFrame({"Borrowed LSTM forecast (kW)": _base,
+                        _chart = pd.DataFrame({("Baseline forecast (kW)" if _native else "Borrowed LSTM forecast (kW)"): _base,
                                                "Growth scenario (kW)": _scenario,
                                                "Capacity (kW)": _cap}, index=_result["times"])
                         st.line_chart(_chart)
@@ -4121,10 +4266,10 @@ try:
                         _risk = "Capacity exceeded" if np.any(_scenario > _cap) else "No modelled capacity exceedance"
                         st.warning(_risk) if np.any(_scenario > _cap) else st.success(_risk)
                         st.caption("A load cap is a hypothetical operational constraint, not proof that the depot can enforce it. A borrowed LSTM has not been validated on this depot.")
-                        st.caption(f"Transfer model: {_source} → {_depot}. These are scenario estimates, not validated {_depot} model-performance results. "
+                        st.caption(f"Model assigned to {_depot}. These are scenario estimates, not validated model-performance results." if _native else f"Transfer model: {_source} → {_depot}. These are scenario estimates, not validated {_depot} model-performance results. "
                                    "Validate the borrowed model on this depot before operational decisions.")
                     else:
-                        st.info("Select a source model and generate a forecast to view the growth scenario.")
+                        st.info("Generate a baseline forecast to view the growth scenario." if _native else "Select a source model and generate a forecast to view the growth scenario.")
                     st.stop()
                 if nav_selection == "⚙️ Model Performance":
                     _depot = st.session_state["current_depot"]
@@ -6218,6 +6363,8 @@ elif nav_selection == "🚗 Scenario Analysis":
     .st-key-ov_baseline_config [data-testid="stWidgetLabel"] *,
     .st-key-ov_baseline_config [data-testid="stRadio"] label * {color:#e5efff !important;-webkit-text-fill-color:#e5efff !important;}
     .st-key-ov_baseline_config [data-testid="stMarkdownContainer"] h3 {color:#8ce3da !important;-webkit-text-fill-color:#8ce3da !important;}
+    .st-key-ov_baseline_config [data-testid="stWidgetLabel"] svg,
+    .st-key-ov_baseline_config [data-testid="stTooltipIcon"] svg {color:#8ce3da !important;fill:currentColor !important;}
     .st-key-ov_baseline_config [data-testid="stMetric"] {background:#1c4068;border-radius:12px;padding:14px;}
     .st-key-ov_baseline_config [data-testid="stMetricLabel"] * {color:#cbdcf0 !important;-webkit-text-fill-color:#cbdcf0 !important;}
     .st-key-ov_baseline_config [data-testid="stMetricValue"] * {color:#8ce3da !important;-webkit-text-fill-color:#8ce3da !important;}
@@ -6227,14 +6374,23 @@ elif nav_selection == "🚗 Scenario Analysis":
     </style>""", unsafe_allow_html=True)
     with st.container(key="ov_baseline_config"):
         st.markdown("### Step 1 — LSTM Baseline Demand Forecast")
-        st.caption("Generate an electricity demand forecast before applying fleet growth and charging-management scenarios. No model retraining occurs.")
+        from streamlit.components.v1 import html as _baseline_intro_frame
+        _baseline_intro_frame(
+            '<!doctype html><html><head><style>html,body{margin:0;background:#10294b !important;}'
+            'body p{margin:0;color:#ffffff !important;-webkit-text-fill-color:#ffffff !important;'
+            'font:16px/1.5 Arial,sans-serif;}</style></head><body>'
+            '<p>Generate an electricity demand forecast before applying fleet growth and charging-management scenarios. No model retraining occurs.</p></body></html>',
+            height=64, scrolling=False)
         _time_choices = [f"{hour:02d}:{minute:02d}" for hour in range(24) for minute in (0, 15, 30, 45)]
         _duration_label = st.radio(
             "Forecast duration",
             ["24 hours", "48 hours", "72 hours", "7 days", "14 days", "30 days", "Custom date range"],
             index=2, horizontal=True, key="planning_duration_choice",
-            help="Choose a quick duration or specify a custom end date and time.",
+
         )
+        _baseline_intro_frame(
+            '<html><body style="margin:0;background:#10294b"><p style="margin:0;color:#e5efff !important;-webkit-text-fill-color:#e5efff !important;font:14px/1.4 Arial,sans-serif">Choose a quick duration or select Custom date range to specify an end date and time.</p></body></html>',
+            height=44, scrolling=False)
         _date_col1, _time_col1 = st.columns([2, 1])
         with _date_col1:
             _start_day = st.date_input("Forecast From — date", value=_default_start.date(), key="planning_from_date")
@@ -7053,22 +7209,22 @@ elif nav_selection == "🚗 Scenario Analysis":
             fillcolor="rgba(245,158,11,0.10)",
             line_width=0,
             annotation_text="Temporary surge",
-            annotation_position="top left",
+            annotation_position="outside top left",
         )
 
     fig_sc.add_hline(
         y=planning_threshold,
         line_dash="dash",
         line_color="#EF4444",
-        annotation_text="Grid Capacity Threshold",
-        annotation_position="top left",
+        annotation_text=f"Grid Capacity Threshold — {planning_threshold:.1f} kW",
+        annotation_position="top right",
     )
     fig_sc.add_hline(
         y=warning_threshold,
         line_dash="dash",
         line_color="#F59E0B",
-        annotation_text="Warning Threshold",
-        annotation_position="top left",
+        annotation_text=f"Warning Threshold — {warning_threshold:.1f} kW",
+        annotation_position="top right",
     )
 
     demand_upper = float(max(np.max(base_forecast), np.max(scenario_y), planning_threshold))
@@ -7092,8 +7248,8 @@ elif nav_selection == "🚗 Scenario Analysis":
         paper_bgcolor="#F4F8FC",
         plot_bgcolor="#F4F8FC",
         font=dict(color="#334155", size=12),
-        margin=dict(t=62, b=55, l=55, r=35),
-        legend=dict(orientation="h", y=1.12),
+        margin=dict(t=90, b=55, l=55, r=35),
+        legend=dict(orientation="h", y=1.20),
         xaxis=dict(
             title="Forecast Time",
             gridcolor="rgba(148,163,184,0.20)",
@@ -7577,12 +7733,9 @@ elif nav_selection == "🚗 Scenario Analysis":
 elif nav_selection == "⚙️ Model Performance":
     _depot_workspace_navy_style()
     st.title("⚙️ Model Performance")
-    st.markdown("## Historical Model Performance & Evaluation")
-    st.caption("Original saved LSTM evaluation and previous-day baseline comparison. These are historical held-out results, not today's forecast or an experiment currently training.")
     _historical_dates = pd.to_datetime(y_test.index, errors="coerce")
-    if len(_historical_dates) and not pd.isna(_historical_dates.min()):
-        st.caption(f"Evaluation period: {_historical_dates.min():%d %b %Y %H:%M} – {_historical_dates.max():%d %b %Y %H:%M} · {len(y_test):,} held-out readings · Depot: {st.session_state.get('current_depot', 'Not selected')}")
-
+    _performance_period = (f"{_historical_dates.min():%d %b %Y} – {_historical_dates.max():%d %b %Y}"
+                           if len(_historical_dates) and not pd.isna(_historical_dates.min()) else "Not recorded")
 
     st.markdown("""
     <style>
@@ -7596,28 +7749,7 @@ elif nav_selection == "⚙️ Model Performance":
 
     # Only display results derived from the selected depot's active pipeline.
     _performance_depot = st.session_state.get("current_depot", "")
-    _optivolt_info_cards([
-        ("SELECTED DEPOT", _performance_depot or "Not selected"),
-        ("EVALUATION DATA", f"{_performance_depot} readings only"),
-        ("GRID CAPACITY", f"{float(st.session_state['grid_limit']):,.1f} kW"),
-        ("MODEL COMPARISON", "Four models · opt-in training"),
-    ])
-    st.caption("Evidence is depot-specific. A model trained elsewhere is not evidence of this depot's accuracy until evaluated on its own held-out readings.")
-    _optivolt_result_card("How to read model performance",
-        "Lower MAE and RMSE mean smaller demand prediction errors. Breach recall measures how many real grid-capacity breaches were detected. A good average error does not guarantee safe breach detection.",
-        "Compare models on the same held-out depot readings. Investigate missed breaches before using forecasts for operational decisions.")
-    _available_metrics = ["MAE (kW)", "RMSE (kW)", "R²", "Breach recall (%)",
-                          "False alarm ratio (%)", "Breach precision (%)", "F1-score (%)",
-                          "Balanced accuracy (%)", "Specificity (%)", "Mean bias error (kW)"]
-    with st.expander("Adjust evaluation metrics (optional)", expanded=False):
-        _selected_metrics = st.multiselect(
-            "Choose evaluation metrics", _available_metrics,
-            default=_available_metrics[:5], key="depot_performance_metric_selection",
-            help="Five criteria are selected by default. Choose any combination of ten."
-        )
     with st.container(border=True):
-        st.markdown(f"### Depot-specific model evidence · {_html_escape(str(_performance_depot))}")
-        st.caption("Model performance results based on held-out demand readings from the selected depot only.")
         _depot_actual = np.asarray(y_test.values, dtype=float)
         _depot_lstm = np.asarray(xgb_predictions, dtype=float)  # Legacy pipeline key; contains LSTM predictions.
         _depot_baseline = np.asarray(baseline_predictions, dtype=float)
@@ -7650,12 +7782,38 @@ elif nav_selection == "⚙️ Model Performance":
                     "Mean bias error (kW)": float(np.mean(_pred - _a)),
                 })
             _depot_metrics = pd.DataFrame(_rows)
-            st.markdown("#### Original saved model · historical held-out evaluation")
-            st.caption("This is saved historical evaluation evidence, not a newly generated forecast. The evaluation dates are shown below when present in the original saved records.")
-            _c1, _c2, _c3 = st.columns(3)
-            _c1.metric("Selected depot", str(_performance_depot))
-            _c2.metric("Held-out observations", f"{int(_valid.sum()):,}")
-            _c3.metric("Saved LSTM MAE", f"{_depot_metrics.iloc[1]['MAE (kW)']:.3f} kW")
+            from streamlit.components.v1 import html as _performance_frame
+            from html import escape as _perf_escape
+            _pm = _depot_metrics.iloc[1]
+            _bm = _depot_metrics.iloc[0]
+            _reduction = (100 * (1 - _pm['MAE (kW)'] / _bm['MAE (kW)'])
+                          if _bm['MAE (kW)'] > 0 else float('nan'))
+            _reduction_text = f"{_reduction:+.1f}%" if np.isfinite(_reduction) else "N/A"
+            _assessment = ("Lower MAE and RMSE than the previous-day baseline."
+                           if _pm['MAE (kW)'] < _bm['MAE (kW)'] and _pm['RMSE (kW)'] < _bm['RMSE (kW)']
+                           else "Review the comparison table for relative model performance.")
+            _rmse_reduction = (100 * (1 - _pm['RMSE (kW)'] / _bm['RMSE (kW)']) if _bm['RMSE (kW)'] > 0 else float('nan'))
+            _recall_value = _pm['Breach recall (%)']
+            def _performance_reduction_note(value):
+                if not np.isfinite(value):
+                    return "Baseline reduction unavailable"
+                return f"{abs(value):.1f}% {'lower' if value >= 0 else 'higher'} than baseline"
+            _tiles = [
+                ("Mean absolute error", f"{_pm['MAE (kW)']:.2f} kW", _performance_reduction_note(_reduction)),
+                ("Root mean squared error", f"{_pm['RMSE (kW)']:.2f} kW", _performance_reduction_note(_rmse_reduction)),
+                ("Within ±3 kW", f"{100 * np.mean(np.abs(_a - _l) <= 3):.1f}%", "Descriptive error tolerance"),
+                ("Breach recall", f"{_recall_value:.1f}%" if pd.notna(_recall_value) else "N/A", "Share of observed capacity breaches detected"),
+                ("Evaluation coverage", f"{int(_valid.sum()):,}", "Paired held-out readings"),
+                ("Grid capacity", f"{float(st.session_state['grid_limit']):.1f} kW", "Current breach evaluation threshold"),
+            ]
+            _tile_html = ''.join(f'<div class="tile"><small>{_perf_escape(k)}</small><strong>{_perf_escape(v)}</strong><span>{_perf_escape(n)}</span></div>' for k,v,n in _tiles)
+            _performance_frame('<!doctype html><html><head><meta charset="utf-8"><style>'
+                '*{box-sizing:border-box}body{margin:0;font:16px Arial,sans-serif;color:#fff}section{background:#17365a;border-radius:16px;padding:18px}'
+                'h2{margin:0 0 8px;font-size:23px}p{margin:10px 0;line-height:1.4}.grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}'
+                '.tile{background:#20466d;border-radius:10px;padding:13px;border-top:3px solid #42ced1}small,span{color:#d3e2f4;display:block;font-size:13px}strong{display:block;font-size:25px;margin:7px 0} @media(max-width:650px){.grid{grid-template-columns:repeat(2,minmax(0,1fr))}}'
+                '</style></head><body><section><h2>' + _perf_escape(str(_performance_depot)) + ' — Model Performance Dashboard</h2>'
+                '<p style="color:#c9dcef">Original saved model · Historical held-out evaluation · Selected depot readings only</p><div class="grid">' + _tile_html + '</div>'
+                '<p style="color:#91e5da">' + _perf_escape(_assessment) + '</p><p style="font-size:13px;color:#d3e2f4">Not validation of multi-step or hybrid forecasts. Average error alone does not establish breach detection reliability.</p></section></body></html>', height=540, scrolling=True)
             # The duplicate two-model score table and the coloured review/retrain
             # banner are intentionally omitted from the presentation view.
             # Scores remain computed above for traceability and are shown in the
@@ -7663,13 +7821,13 @@ elif nav_selection == "⚙️ Model Performance":
             st.caption("Historical saved-model diagnostic · same held-out readings as the accuracy summary below; not a live forecast.")
             _plot = go.Figure()
             _plot_times = pd.DatetimeIndex(y_test.index)[_valid][:400]
-            _plot.add_scatter(x=_plot_times, y=_a[:400], mode="lines", name="Actual")
-            _plot.add_scatter(x=_plot_times, y=_l[:400], mode="lines", name="Saved LSTM")
-            _plot.add_scatter(x=_plot_times, y=_b[:400], mode="lines", name="Previous-day baseline")
-            _plot.update_layout(title="Historical held-out actual vs predicted (first 400 valid readings)",
+            _plot.add_scatter(x=_plot_times, y=_a[:400], mode="lines", name="Actual", line=dict(color="#174b91", width=2.5))
+            _plot.add_scatter(x=_plot_times, y=_l[:400], mode="lines", name="Saved LSTM", line=dict(color="#009c91", width=2))
+            _plot.add_scatter(x=_plot_times, y=_b[:400], mode="lines", name="Previous-day baseline", line=dict(color="#dc2626", dash="dash"))
+            _plot.update_layout(title="Historical Demand — Actual vs Predicted (first 400 readings)",
                                 xaxis_title="Held-out date and time", yaxis_title="Demand (kW)", height=400,
                                 font=dict(color="#17263B", size=14),
-                                legend=dict(font=dict(color="#17263B", size=13)),
+                                legend=dict(orientation="h", y=1.02, x=0, font=dict(color="#17263B", size=13)),
                                 xaxis=dict(tickfont=dict(color="#334155", size=12)),
                                 yaxis=dict(tickfont=dict(color="#334155", size=12)))
             st.plotly_chart(_plot, use_container_width=True)
@@ -7696,10 +7854,22 @@ elif nav_selection == "⚙️ Model Performance":
                 st.plotly_chart(_error, use_container_width=True)
         else:
             st.info("No valid held-out observations are available for this depot.")
+    with st.expander("How to interpret evaluation metrics", expanded=False):
+        st.write("Lower MAE and RMSE mean smaller prediction errors. Breach recall measures the proportion of actual capacity breaches detected. Compare models on the same held-out readings; low average error does not guarantee breach detection.")
+    _available_metrics = ["MAE (kW)", "RMSE (kW)", "R²", "Breach recall (%)",
+                          "False alarm ratio (%)", "Breach precision (%)", "F1-score (%)",
+                          "Balanced accuracy (%)", "Specificity (%)", "Mean bias error (kW)"]
+    with st.expander("Adjust evaluation metrics (optional)", expanded=False):
+        _selected_metrics = st.multiselect(
+            "Choose evaluation metrics", _available_metrics,
+            default=_available_metrics[:5], key="depot_performance_metric_selection",
+            help="Five criteria are selected by default. Choose any combination of ten."
+        )
     # Final four-model comparison is archived Bexleyheath evidence only.
-    if _performance_depot == "Bexleyheath" and FINAL_METRICS_FILE.exists():
+    if _performance_depot == "Bexleyheath":
         try:
-            _cmp = pd.read_csv(FINAL_METRICS_FILE)
+            _latest_dir = Path(__file__).resolve().parent / "bexleyheath_latest"
+            _cmp = pd.read_csv(_latest_dir / "metrics.csv")
             # Never substitute the duration of a different training run. The archived
             # comparison CSV is the source of truth for this historical table.
             _required = {"Model", "Training_Time_Seconds", "MAE_kW", "RMSE_kW", "R2",
@@ -7712,10 +7882,9 @@ elif nav_selection == "⚙️ Model Performance":
                 raise ValueError("Archived comparison contains duplicate model rows")
             st.subheader("Final Model Comparison · archived experiment")
             st.caption(
-                "Historical saved comparison, not today's forecast or a currently running training job. "
-                "Training durations are read directly from model_comparison_metrics.csv. "
-                "This CSV does not contain the training date or evaluation timestamps; "
-                "those dates cannot be verified from this table alone."
+                "Latest four-model held-out experiment: 5,616 readings, 176 observed breaches at 17 kW. "
+                "These are saved one-step evaluation results, not a live or recursive forecast. "
+                "Training durations are from the supplied experiment results."
             )
             st.caption(
                 "Previous-day same-time is the operational baseline. Random Forest and XGBoost "
@@ -7730,11 +7899,12 @@ elif nav_selection == "⚙️ Model Performance":
             _show["False Alarm Ratio"] = _show["False_Alarm_Ratio"].map(lambda v: f"{100*v:.1f}%")
             _show["F1"] = _show["F1_Score"].map(lambda v: f"{100*v:.1f}%")
             _show["Balanced Accuracy"] = _show["Balanced_Accuracy"].map(lambda v: f"{100*v:.1f}%")
+            _show["Peak-demand MAE (kW)"] = _show["PeakDemandMAE_kW"].map(lambda v: f"{v:.3f}")
             _show["Training Duration (s)"] = _show["Training_Time_Seconds"].map(lambda v: f"{v:.1f}")
 
             _comparison_view = _show[
                 ["Model","Role","MAE (kW)","RMSE (kW)","R²","Breach Recall",
-                 "False Alarm Ratio","F1","Balanced Accuracy","Training Duration (s)"]
+                 "False Alarm Ratio","F1","Balanced Accuracy","Peak-demand MAE (kW)","Training Duration (s)"]
             ].copy()
 
             # Render as a custom HTML table so header and selected-model styling
@@ -7761,7 +7931,7 @@ elif nav_selection == "⚙️ Model Performance":
 
             # Metric-winner scorecard: computed from the same archived CSV as the table.
             # A light background and white text on dark winning cells keep every label readable.
-            _scorecard_models = ["Random Forest", "XGBoost", "LSTM"]
+            _scorecard_models = ["Previous-day same-time", "Random Forest", "XGBoost", "LSTM"]
             _scorecard_criteria = [
                 ("Lowest MAE", "MAE_kW", False),
                 ("Lowest RMSE", "RMSE_kW", False),
@@ -7771,69 +7941,34 @@ elif nav_selection == "⚙️ Model Performance":
                 ("Highest F1-score", "F1_Score", True),
                 ("Highest balanced accuracy", "Balanced_Accuracy", True),
                 ("Fastest training", "Training_Time_Seconds", False),
+                ("Lowest peak-demand MAE", "PeakDemandMAE_kW", False),
             ]
-            _scorecard_rows = _cmp.set_index("Model")
-            _scorecard_z = []
-            _scorecard_annotations = []
-            for _criterion_label, _criterion_column, _higher_is_better in _scorecard_criteria:
-                _values = pd.to_numeric(
-                    _scorecard_rows.reindex(_scorecard_models)[_criterion_column], errors="coerce"
-                )
+            _scorecard_rows = _cmp.set_index("Model").reindex(_scorecard_models)
+            _wins = dict.fromkeys(_scorecard_models, 0)
+            _body = []
+            for _label, _column, _higher in _scorecard_criteria:
+                _values = pd.to_numeric(_scorecard_rows[_column], errors="coerce")
+                if _column == "Training_Time_Seconds":
+                    _values.loc["Previous-day same-time"] = np.nan
                 _valid = _values.dropna()
-                _row = []
-                _best = (_valid.max() if _higher_is_better else _valid.min()) if len(_valid) else None
-                for _model_name in _scorecard_models:
-                    _value = _values.loc[_model_name]
-                    _is_win = bool(_best is not None and pd.notna(_value) and
-                                   np.isclose(float(_value), float(_best), rtol=1e-9, atol=1e-12))
-                    _row.append(1 if _is_win else 0)
-                    _scorecard_annotations.append(dict(
-                        x=_model_name, y=_criterion_label,
-                        text="<b>WIN</b>" if _is_win else "—",
-                        showarrow=False,
-                        font=dict(size=16, color="#FFFFFF" if _is_win else "#334155"),
-                    ))
-                _scorecard_z.append(_row)
-            st.markdown("#### Metric-Winner Trade-Off Scorecard")
-            _scorecard_fig = go.Figure(go.Heatmap(
-                z=_scorecard_z, x=_scorecard_models,
-                y=[item[0] for item in _scorecard_criteria],
-                zmin=0, zmax=1,
-                colorscale=[[0, "#F1F5F9"], [0.499, "#F1F5F9"],
-                            [0.5, "#123F7A"], [1, "#123F7A"]],
-                showscale=False, hoverinfo="skip", xgap=3, ygap=3,
-            ))
-            _scorecard_fig.update_layout(
-                annotations=_scorecard_annotations,
-                height=560, margin=dict(l=20, r=20, t=15, b=55),
-                paper_bgcolor="#FFFFFF", plot_bgcolor="#FFFFFF",
-                font=dict(color="#172033", size=14),
-                xaxis=dict(title="Forecasting model", side="bottom", fixedrange=True,
-                           tickfont=dict(color="#172033", size=14)),
-                yaxis=dict(autorange="reversed", fixedrange=True,
-                           tickfont=dict(color="#172033", size=13)),
-            )
-            st.plotly_chart(_scorecard_fig, use_container_width=True, config={"displayModeBar": False})
-            st.caption(
-                "Dark blue = metric winner; pale grey = not the winner. "
-                "Winners use the unrounded saved metric values. "
-                "Training speed compares the three trained models; the non-trainable previous-day baseline is excluded. "
-                "Model selection also considers missed breaches, training cost and operational suitability."
-            )
-
-            st.markdown(
-                """
-                <div class="ov-explanation-panel">
-                    <div class="title">Why LSTM was selected</div>
-                    <div class="body">
-                        LSTM led 6 of 8 evaluation criteria, including MAE, RMSE, R²,
-                        breach recall, F1-score and balanced accuracy. Random Forest had the
-                        lowest false alarm ratio; XGBoost trained fastest in this comparison.
-                    </div>
-                </div>
-                """,
-                unsafe_allow_html=True,
-            )
+                _best = (_valid.max() if _higher else _valid.min()) if len(_valid) else None
+                _cells = []
+                for _name, _v in _values.items():
+                    _win = _best is not None and pd.notna(_v) and np.isclose(_v, _best, rtol=1e-9, atol=1e-12)
+                    if _win: _wins[_name] += 1
+                    if pd.isna(_v):
+                        _text = "No training" if _column == "Training_Time_Seconds" and _name == "Previous-day same-time" else "N/A"
+                    elif _column in ("Breach_Recall", "False_Alarm_Ratio", "F1_Score", "Balanced_Accuracy"):
+                        _text = f"{100*_v:.1f}%"
+                    else:
+                        _text = f"{_v:.3f}" if _column != "Training_Time_Seconds" else f"{_v:.2f} s"
+                    _cells.append(f'<td style="padding:10px 6px;text-align:center;border:2px solid white;background:{"#0F766E" if _win else "#EDF2F7"};color:{"#FFFFFF" if _win else "#172033"};font-weight:{700 if _win else 400}">{_text}{" · Best" if _win else ""}</td>')
+                _body.append(f'<tr><th style="text-align:left;padding:10px;color:#172033;background:#F8FAFC">{_label}</th>{"".join(_cells)}</tr>')
+            _short_names = ["Baseline", "Random Forest", "XGBoost", "LSTM"]
+            _headers = "".join(f'<th style="padding:12px 6px;color:white;background:#23496d">{label}<div style="color:#a5e8e3;font-size:12px">{_wins[name]} / 9 wins</div></th>' for name,label in zip(_scorecard_models,_short_names))
+            st.markdown(f'<div style="border-radius:14px;overflow:hidden;background:#173557;padding:16px;margin:16px 0"><div style="color:white;font-size:22px;font-weight:750;margin-bottom:8px">Nine-criteria model scorecard</div><div style="color:#dce8f5;margin-bottom:14px">Saved Bexleyheath held-out experiment · Best values highlighted in teal</div><div style="overflow-x:auto"><table style="width:100%;min-width:580px;border-collapse:collapse;font-size:14px;background:white"><thead><tr><th style="background:#23496d;color:white;padding:12px;text-align:left">Evaluation criterion</th>{_headers}</tr></thead><tbody>{"".join(_body)}</tbody></table></div></div>', unsafe_allow_html=True)
+            st.caption("MAE, RMSE and peak-demand MAE are in kW. The baseline requires no training and is excluded from the fitted-model training-speed comparison. Tied best values share a win.")
+            _optivolt_result_card("Why LSTM was selected", f"LSTM leads {_wins['LSTM']} of 9 criteria in the saved comparison. Metric wins are descriptive; review breach detection and error separately for operational decisions.")
 
             # Four-model historical charts: always derive values from the archived
             # comparison CSV and held-out predictions, never from screenshot labels.
@@ -7890,33 +8025,8 @@ elif nav_selection == "⚙️ Model Performance":
                        "Higher recall and lower false alarm ratio are desirable.")
 
             st.markdown("#### Held-Out Residual Distribution Across Four Approaches")
-            if FINAL_PREDICTIONS_FILE.exists():
-                _residual_df = pd.read_csv(FINAL_PREDICTIONS_FILE)
-                _pred_cols = ["actual_kw", "baseline_kw", "random_forest_kw", "xgboost_kw", "lstm_kw"]
-                if set(_pred_cols).issubset(_residual_df.columns):
-                    _residual_df = _residual_df.dropna(subset=_pred_cols)
-                    _residual_fig = go.Figure()
-                    for _label, _column, _color in zip(
-                        _plot_labels, _pred_cols[1:], _plot_colors):
-                        _res = (_residual_df["actual_kw"] - _residual_df[_column]).to_numpy(dtype=float)
-                        _residual_fig.add_trace(go.Box(
-                            y=_res, name=_label, boxpoints=False,
-                            marker_color=_color, line=dict(color=_color, width=2),
-                            hovertemplate="Residual: %{y:.3f} kW<extra>"+_label+"</extra>"))
-                    _residual_fig.update_layout(**_chart_layout,
-                        title="Held-out residuals (actual − predicted)",
-                        yaxis_title="Residual (kW)", showlegend=False)
-                    _residual_fig.add_hline(y=0, line_dash="dash", line_color="#334155")
-                    _residual_fig.update_yaxes(gridcolor="#E2E8F0")
-                    _optivolt_plotly_chart(_residual_fig, use_container_width=True)
-                    st.caption("Each box uses all available paired held-out residuals; outlier points "
-                               "are hidden for readability, but still contribute to the data. "
-                               "Boxes show the middle 50% of errors; whiskers follow the standard "
-                               "1.5×IQR rule. Hover for values. Residual = actual − predicted.")
-                else:
-                    st.info("The archived prediction file does not contain all four prediction columns.")
-            else:
-                st.info("The archived prediction file is unavailable; residual box plots cannot be reconstructed from summary metrics.")
+            st.image(str(_latest_dir / "residual.png"), use_container_width=True)
+            st.caption("Latest experiment residuals (5,616 readings).")
 
             st.markdown("#### Additional Four-Model Performance Comparisons")
             _r2_fig = _archived_bars(
@@ -7982,13 +8092,17 @@ elif nav_selection == "⚙️ Model Performance":
             st.caption("Balanced accuracy averages sensitivity and specificity, "
                        "so the relatively rare breach class is not overwhelmed by non-breach intervals.")
 
-            if FINAL_SELECTION_FILE.exists():
-                _sel = pd.read_csv(FINAL_SELECTION_FILE)
-                _wins = _sel["Winner"].value_counts()
-                w1,w2,w3 = st.columns(3)
-                w1.metric("LSTM top-ranked criteria", int(_wins.get("LSTM",0)))
-                w2.metric("Random Forest top-ranked criteria", int(_wins.get("Random Forest",0)))
-                w3.metric("XGBoost top-ranked criteria", int(_wins.get("XGBoost",0)))
+            _peak_fig = _archived_bars("Peak-demand MAE", [("PeakDemandMAE_kW", "Peak-demand MAE", "#2563EB")], "Error during observed breaches (kW)")
+            _optivolt_plotly_chart(_peak_fig, use_container_width=True)
+            _training_fig = _archived_bars("Training duration", [("Training_Time_Seconds", "Training duration", "#2563EB")], "Seconds")
+            _optivolt_plotly_chart(_training_fig, use_container_width=True)
+            st.caption("Baseline requires no fitting; XGBoost is the fastest fitted model.")
+            _wins = dict(zip(_scorecard_models, np.asarray(_scorecard_z).sum(axis=0)))
+            for _col, _name in zip(st.columns(4), _scorecard_models):
+                _col.metric(_name + " wins", int(_wins[_name]))
+            for _image, _caption in (("day.png", "Latest held-out day and absolute errors"), ("peak.png", "Latest held-out peak detail"), ("scatter.png", "Latest held-out actual versus LSTM predictions")):
+                st.image(str(_latest_dir / _image), use_container_width=True)
+                st.caption(_caption)
 
             # Supplementary archived figures use the same saved held-out rows as
             # the comparison table. No fitting or model evaluation runs on page load.
@@ -8003,17 +8117,12 @@ elif nav_selection == "⚙️ Model Performance":
                     st.markdown("#### 1. Capacity-breach confusion matrices — 17.0 kW")
                     st.caption("Same held-out observations and threshold for every model. Rows are actual status; columns are predicted status.")
                     # Full-width tabs prevent cramped labels and tiny heatmap cells.
-                    _cm_tabs = st.tabs(["Random Forest", "XGBoost", "LSTM"])
+                    _cm_tabs = st.tabs(_plot_order)
                     for _tab, _name, _field in zip(_cm_tabs,
-                            ("Random Forest", "XGBoost", "LSTM"),
-                            ("random_forest_kw", "xgboost_kw", "lstm_kw")):
+                            tuple(_plot_order),
+                            ("baseline_kw", "random_forest_kw", "xgboost_kw", "lstm_kw")):
                         with _tab:
-                            _prediction = _arch[_field].to_numpy(dtype=float)
-                            _ab, _pb = _actual >= _limit, _prediction >= _limit
-                            _tn = int((~_ab & ~_pb).sum())
-                            _fp = int((~_ab & _pb).sum())
-                            _fn = int((_ab & ~_pb).sum())
-                            _tp = int((_ab & _pb).sum())
+                            _tn, _fp, _fn, _tp = (int(_plot_cmp.loc[_name, c]) for c in ("TN", "FP", "FN", "TP"))
                             # Row-normalized shading makes the rare breach class visible.
                             _neg_total = max(1, _tn + _fp)
                             _pos_total = max(1, _fn + _tp)
@@ -8058,8 +8167,9 @@ elif nav_selection == "⚙️ Model Performance":
                                        "numbers are held-out 15-minute intervals.")
                     st.caption("LSTM detects more true breaches, although Random Forest produces slightly fewer false alarms.")
 
+                    st.caption("Earlier archived training history and full held-out trace below belong to a separate experiment; raw predictions for the latest test were not supplied.")
                     _loss_image = Path(__file__).resolve().parent / "21_lstm_training_validation_loss.png"
-                    _four_model_training_diagnostics(_cmp, archived_lstm_image=_loss_image)
+                    _four_model_training_diagnostics(pd.read_csv(FINAL_METRICS_FILE), archived_lstm_image=_loss_image)
 
                     st.markdown("#### 3. Full held-out actual vs LSTM predicted demand")
                     _pred = _arch["lstm_kw"].to_numpy(dtype=float)
@@ -8072,7 +8182,7 @@ elif nav_selection == "⚙️ Model Performance":
                         annotation_text="Planning capacity (17.0 kW)")
                     _fig.update_layout(xaxis_title="Held-out date", yaxis_title="Demand (kW)", height=440)
                     st.plotly_chart(_fig, use_container_width=True)
-                    st.caption("Complete held-out test period; not a 24-hour recursive forecast.")
+                    st.caption("Earlier archived held-out test period; not the latest 5,616-reading experiment or a 24-hour recursive forecast.")
                 else:
                     st.info("The archived held-out predictions CSV is missing required columns.")
             else:
@@ -8085,52 +8195,59 @@ elif nav_selection == "⚙️ Model Performance":
     # This section is the original saved model evaluation, not the experiment being trained above.
     _legacy_start = y_test.index.min().strftime("%d %b %Y %H:%M") if len(y_test) else "Not recorded"
     _legacy_end = y_test.index.max().strftime("%d %b %Y %H:%M") if len(y_test) else "Not recorded"
-    st.markdown("### Original saved LSTM evaluation")
-    st.info(
-        f"**Previously saved model results for {st.session_state['current_depot']}** — "
-        f"held-out evaluation **{_legacy_start} to {_legacy_end}** "
-        f"({len(y_test):,} readings). These numbers are from the original saved pipeline. "
-        "They remain visible while a new four-model experiment trains; they are **not live training results**. "
-        "New experiments are separate from this saved-model evaluation."
-    )
-    st.subheader("Model Health & Traceability")
-    st.markdown(
-        f"""
-        <div class="ov-info-grid-4">
-            <div class="ov-info-card">
-                <div class="ov-info-label">Model Health</div>
-                <div class="ov-info-value ov-info-value-small">{model_health_status}</div>
+    from html import escape as _evaluation_escape
+    from streamlit.components.v1 import html as _evaluation_scope_frame
+    _evaluation_scope_frame(f"""
+    <!doctype html><html><head><meta charset="utf-8"><style>
+    * {{box-sizing:border-box}} body {{margin:0;font-family:Arial,sans-serif;line-height:1.45}}
+    .scope {{background:#17365d;color:#fff;border-radius:16px;border-top:4px solid #28b9bc;padding:20px}}
+    h2 {{font-size:23px;margin:0 0 8px;color:#fff}} p {{margin:6px 0;color:#dce9fa;font-size:15px}}
+    .facts {{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin:14px 0}}
+    .fact {{background:#21466e;border-radius:10px;padding:12px;min-width:0;overflow-wrap:anywhere}}
+    .fact span {{display:block;color:#c4d9ef;font-size:13px}} .fact strong {{display:block;color:white;font-size:17px;margin-top:4px}}
+    @media(max-width:650px) {{.facts {{grid-template-columns:1fr}}}}
+    </style></head><body><section class="scope">
+    <h2>Saved LSTM Model Evaluation</h2>
+    <p>Historical held-out evidence · Previous-day same-time baseline comparison</p>
+    <div class="facts">
+    <div class="fact"><span>Selected depot</span><strong>{_evaluation_escape(str(st.session_state['current_depot']))}</strong></div>
+    <div class="fact"><span>Validation approach</span><strong>Held-out testing</strong></div>
+    <div class="fact"><span>Evaluation coverage</span><strong>{len(y_test):,} readings</strong></div>
+    </div>
+    <p>Both models use the same unseen historical demand readings for a fair comparison. Optional training experiments are separate.</p>
+    </section></body></html>
+    """, height=255, scrolling=True)
+    with st.expander("Model health, traceability & uncertainty", expanded=False):
+        st.subheader("Model Health & Traceability")
+        st.caption(f"Historical test data period: {_legacy_start} to {_legacy_end}. These are reading timestamps, not the evaluation execution date.")
+        st.markdown(
+            f"""
+            <div class="ov-info-grid-4">
+                <div class="ov-info-card">
+                    <div class="ov-info-label">Model Health</div>
+                    <div class="ov-info-value ov-info-value-small">{model_health_status}</div>
+                </div>
+                <div class="ov-info-card">
+                    <div class="ov-info-label">Model Version</div>
+                    <div class="ov-info-value ov-info-value-small">{model_version}</div>
+                </div>
+                <div class="ov-info-card">
+                    <div class="ov-info-label">Held-Out R²</div>
+                    <div class="ov-info-value">{f"{model_r2:.3f}" if np.isfinite(model_r2) else "N/A"}</div>
+                </div>
+                <div class="ov-info-card">
+                    <div class="ov-info-label">Peak Forecast Range</div>
+                    <div class="ov-info-value">{forecast_peak_lower:.1f}–{forecast_peak_upper:.1f} kW</div>
+                </div>
             </div>
-            <div class="ov-info-card">
-                <div class="ov-info-label">Model Version</div>
-                <div class="ov-info-value ov-info-value-small">{model_version}</div>
-            </div>
-            <div class="ov-info-card">
-                <div class="ov-info-label">Held-Out R²</div>
-                <div class="ov-info-value">{f"{model_r2:.3f}" if np.isfinite(model_r2) else "N/A"}</div>
-            </div>
-            <div class="ov-info-card">
-                <div class="ov-info-label">Peak Forecast Range</div>
-                <div class="ov-info-value">{forecast_peak_lower:.1f}–{forecast_peak_upper:.1f} kW</div>
-            </div>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
-    st.caption(
-        "Model health is based on whether held-out MAE and RMSE outperform the previous-day same-time baseline. "
-        "The forecast range is an empirical uncertainty indicator derived from held-out residuals."
-    )
+            """,
+            unsafe_allow_html=True,
+        )
+        st.caption(
+            "Model health is based on whether held-out MAE and RMSE outperform the previous-day same-time baseline. "
+            "The forecast range is an empirical uncertainty indicator derived from held-out residuals."
+        )
 
-    metric_test_start = y_test.index.min().strftime("%d %b %Y")
-    metric_test_end = y_test.index.max().strftime("%d %b %Y")
-    st.caption(
-        f"Metric scope: **{st.session_state['current_depot']}** | "
-        f"same untouched held-out test period for LSTM and baseline: "
-        f"**{metric_test_start} – {metric_test_end}** | "
-        f"**{len(y_test):,} observations**"
-    )
-    
     # Custom metric cards are used instead of st.metric so the full labels
     # remain visible without Streamlit truncating them with ellipses.
     # Accuracy summary is calculated from the complete held-out dataset,
@@ -8154,240 +8271,12 @@ elif nav_selection == "⚙️ Model Performance":
                     if _accuracy_actual.size else float("nan"))
     _heldout_rmse = (float(np.sqrt(mean_squared_error(_accuracy_actual, _accuracy_pred)))
                      if _accuracy_actual.size else float("nan"))
-    st.subheader("Historical LSTM Forecast Accuracy Summary")
-    st.caption(
-        "Calculated from the complete held-out test set. These percentages measure "
-        "the size of prediction errors, not the proportion of perfectly correct forecasts. "
-        "The ±1 kW and ±3 kW bands are descriptive, not operational acceptance thresholds."
-    )
-    mae_value = f"{_heldout_mae:.2f} kW"
-    rmse_value = f"{_heldout_rmse:.2f} kW"
-    r2_value = f"{_heldout_r2:.3f}" if np.isfinite(_heldout_r2) else "N/A"
-    within_1_value = f"{_within_1_pct:.1f}%" if np.isfinite(_within_1_pct) else "N/A"
-    within_3_value = f"{_within_3_pct:.1f}%" if np.isfinite(_within_3_pct) else "N/A"
-    above_3_value = f"{_above_3_pct:.1f}%" if np.isfinite(_above_3_pct) else "N/A"
-
-    st.markdown(
-        f"""
-        <style>
-        .perf-card-grid {{
-            display: grid;
-            grid-template-columns: repeat(4, minmax(0, 1fr));
-            gap: 16px;
-            margin: 14px 0 22px 0;
-        }}
-        .perf-card {{
-            background: linear-gradient(180deg, #F8FBFF 0%, #EAF3FC 100%);
-            border: 1px solid #CFE0F5;
-            border-radius: 12px;
-            padding: 14px 16px 18px 20px;
-            min-height: 112px;
-            box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
-        }}
-        .perf-card-label {{
-            color: #64748B;
-            font-size: 0.88rem;
-            font-weight: 600;
-            line-height: 1.25;
-            letter-spacing: 0.02em;
-            text-transform: uppercase;
-            white-space: normal;
-            overflow: visible;
-            text-overflow: clip;
-            margin-bottom: 8px;
-        }}
-        .perf-card-value {{
-            color: #0F172A;
-            font-size: 2rem;
-            font-weight: 700;
-            line-height: 1.05;
-        }}
-        @media (max-width: 900px) {{
-            .perf-card-grid {{
-                grid-template-columns: repeat(2, minmax(0, 1fr));
-            }}
-        }}
-        @media (max-width: 560px) {{
-            .perf-card-grid {{
-                grid-template-columns: 1fr;
-            }}
-        }}
-        </style>
-
-        <div class="perf-card-grid">
-            <div class="perf-card">
-                <div class="perf-card-label">Mean Absolute Error</div>
-                <div class="perf-card-value">{mae_value}</div>
-            </div>
-            <div class="perf-card">
-                <div class="perf-card-label">Root Mean Squared Error</div>
-                <div class="perf-card-value">{rmse_value}</div>
-            </div>
-            <div class="perf-card">
-                <div class="perf-card-label">Predictions Within ±1 kW</div>
-                <div class="perf-card-value">{within_1_value}</div>
-            </div>
-            <div class="perf-card">
-                <div class="perf-card-label">Predictions Within ±3 kW</div>
-                <div class="perf-card-value">{within_3_value}</div>
-            </div>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
-    
-    _within_1_width = max(0.0, min(100.0, float(_within_1_pct))) if np.isfinite(_within_1_pct) else 0.0
-    _within_3_width = max(0.0, min(100.0, float(_within_3_pct))) if np.isfinite(_within_3_pct) else 0.0
-    _above_3_width = max(0.0, min(100.0, float(_above_3_pct))) if np.isfinite(_above_3_pct) else 0.0
-
-    st.markdown(
-        f"""
-        <style>
-        .tolerance-summary-wrap {{
-            background: linear-gradient(180deg, #F8FBFF 0%, #EEF5FC 100%);
-            border: 1px solid #D6E4F0;
-            border-radius: 14px;
-            padding: 16px 18px 14px 18px;
-            margin: 0.35rem 0 1rem 0;
-            box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
-        }}
-        .tolerance-summary-title {{
-            color: #0F172A;
-            font-size: 1.05rem;
-            font-weight: 700;
-            margin-bottom: 14px;
-        }}
-        .tolerance-summary-grid {{
-            display: grid;
-            grid-template-columns: repeat(3, minmax(0, 1fr));
-            gap: 18px;
-        }}
-        .tolerance-card {{
-            background: rgba(255,255,255,0.72);
-            border: 1px solid #DCE7F2;
-            border-radius: 12px;
-            padding: 14px 14px 12px 14px;
-        }}
-        .tolerance-card-label {{
-            color: #475569;
-            font-size: 0.95rem;
-            font-weight: 600;
-            margin-bottom: 8px;
-            line-height: 1.3;
-        }}
-        .tolerance-card-value {{
-            color: #0F9F50;
-            font-size: 2rem;
-            font-weight: 700;
-            line-height: 1.0;
-            margin-bottom: 10px;
-        }}
-        .tolerance-card-value.warn {{
-            color: #DC2626;
-        }}
-        .tolerance-meter {{
-            width: 100%;
-            height: 10px;
-            background: #E5E7EB;
-            border-radius: 999px;
-            overflow: hidden;
-            margin-bottom: 8px;
-        }}
-        .tolerance-meter-fill {{
-            height: 100%;
-            border-radius: 999px;
-        }}
-        .tolerance-meter-fill.good1 {{
-            width: {_within_1_width:.1f}%;
-            background: linear-gradient(90deg, #0F766E 0%, #15803D 100%);
-        }}
-        .tolerance-meter-fill.good2 {{
-            width: {_within_3_width:.1f}%;
-            background: linear-gradient(90deg, #0F766E 0%, #0F9F8F 100%);
-        }}
-        .tolerance-meter-fill.warn {{
-            width: {_above_3_width:.1f}%;
-            background: linear-gradient(90deg, #F97316 0%, #DC2626 100%);
-        }}
-        .tolerance-card-caption {{
-            color: #64748B;
-            font-size: 0.92rem;
-            line-height: 1.35;
-        }}
-        .tolerance-summary-note {{
-            color: #475569;
-            font-size: 0.92rem;
-            line-height: 1.45;
-            margin-top: 12px;
-        }}
-        @media (max-width: 900px) {{
-            .tolerance-summary-grid {{
-                grid-template-columns: 1fr;
-            }}
-        }}
-        </style>
-
-        <div class="tolerance-summary-wrap">
-            <div class="tolerance-summary-title">LSTM Prediction Accuracy — Error Tolerance Summary</div>
-            <div class="tolerance-summary-grid">
-                <div class="tolerance-card">
-                    <div class="tolerance-card-label">Predictions Within ±1 kW</div>
-                    <div class="tolerance-card-value">{within_1_value}</div>
-                    <div class="tolerance-meter"><div class="tolerance-meter-fill good1"></div></div>
-                    <div class="tolerance-card-caption">Absolute error is 1 kW or less.</div>
-                </div>
-                <div class="tolerance-card">
-                    <div class="tolerance-card-label">Predictions Within ±3 kW</div>
-                    <div class="tolerance-card-value">{within_3_value}</div>
-                    <div class="tolerance-meter"><div class="tolerance-meter-fill good2"></div></div>
-                    <div class="tolerance-card-caption">Absolute error is 3 kW or less.</div>
-                </div>
-                <div class="tolerance-card">
-                    <div class="tolerance-card-label">Predictions With Errors Above 3 kW</div>
-                    <div class="tolerance-card-value warn">{above_3_value}</div>
-                    <div class="tolerance-meter"><div class="tolerance-meter-fill warn"></div></div>
-                    <div class="tolerance-card-caption">Absolute error is greater than 3 kW.</div>
-                </div>
-            </div>
-            <div class="tolerance-summary-note">
-                These percentages describe <strong>prediction-error magnitude</strong>, not the share of error-free forecasts.
-                A value within ±1 kW still contains error; it is simply a small error.
-            </div>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
-    st.caption(f"**R² score:** {r2_value} (reported separately from the four primary indicators).")
-
-    tbl = {
-        "Analytics Architecture Signature": ["Mean Absolute Error (MAE)", "Root Mean Squared Error (RMSE)", "Breach Recall Capture Rate (TPR)", "False Alarm Ratio (FP / (TP + FP))"],
-        "Previous-Day Same-Hour Baseline": [f"{model_meta['metrics_baseline']['mae']} kW", f"{model_meta['metrics_baseline']['rmse']} kW", model_meta['metrics_baseline']['recall'], model_meta['metrics_baseline']['far']],
-        "LSTM Depot Demand Forecast Model": [f"{model_meta['metrics_xgb']['mae']} kW", f"{model_meta['metrics_xgb']['rmse']} kW", model_meta['metrics_xgb']['recall'], model_meta['metrics_xgb']['far']]
-    }
-    _arch_df = pd.DataFrame(tbl).set_index("Analytics Architecture Signature")
-    _arch_html = """
-    <div class="ov-architecture-table-wrap">
-        <table class="ov-architecture-table">
-            <thead>
-                <tr>
-                    <th>Evaluation Metric</th>
-                    <th>Previous-Day Same-Time Baseline</th>
-                    <th>LSTM Depot Demand Forecast Model</th>
-                </tr>
-            </thead>
-            <tbody>
-    """
-    for _metric_name, _row in _arch_df.iterrows():
-        _arch_html += (
-            "<tr>"
-            f"<td>{_metric_name}</td>"
-            f"<td>{_row.iloc[0]}</td>"
-            f"<td>{_row.iloc[1]}</td>"
-            "</tr>"
-        )
-    _arch_html += "</tbody></table></div>"
-    st.markdown(_arch_html, unsafe_allow_html=True)
-
+    from html import escape as _perf_escape
+    def _perf_pct(value):
+        return f"{value:.1f}%" if np.isfinite(value) else "N/A"
+    within_1_value = _perf_pct(_within_1_pct)
+    within_3_value = _perf_pct(_within_3_pct)
+    above_3_value = _perf_pct(_above_3_pct)
     mae_improvement = (
         100.0
         * (model_meta["metrics_baseline"]["mae"] - model_meta["metrics_xgb"]["mae"])
@@ -8403,27 +8292,63 @@ elif nav_selection == "⚙️ Model Performance":
         else 0.0
     )
 
-    st.markdown("#### LSTM Improvement vs Previous-Day Same-Time Baseline")
-    st.markdown(
-        f"""
-        <div class="perf-card-grid" style="grid-template-columns: repeat(2, minmax(0, 1fr));">
-            <div class="perf-card">
-                <div class="perf-card-label">MAE Reduction vs Baseline</div>
-                <div class="perf-card-value">{mae_improvement:.1f}%</div>
-            </div>
-            <div class="perf-card">
-                <div class="perf-card-label">RMSE Reduction vs Baseline</div>
-                <div class="perf-card-value">{rmse_improvement:.1f}%</div>
-            </div>
-        </div>
-        """,
-        unsafe_allow_html=True,
+    _perf_rows = [
+        ("Mean absolute error (MAE)", "mae", " kW", f"{mae_improvement:+.1f}% reduction" if mae_improvement >= 0 else f"{abs(mae_improvement):.1f}% increase"),
+        ("Root mean squared error (RMSE)", "rmse", " kW", f"{rmse_improvement:+.1f}% reduction" if rmse_improvement >= 0 else f"{abs(rmse_improvement):.1f}% increase"),
+        ("Breach recall (TPR)", "recall", "", "Higher is better"),
+        ("False alarm ratio", "far", "", "Lower is better"),
+    ]
+    _perf_table = "".join(
+        "<tr><th scope='row'>" + _perf_escape(label) + "</th><td>" + _perf_escape(str(model_meta['metrics_baseline'][key])+unit) + "</td><td><strong>" + _perf_escape(str(model_meta['metrics_xgb'][key])+unit) + "</strong></td><td>" + _perf_escape(change) + "</td></tr>"
+        for label,key,unit,change in _perf_rows
     )
-
-    st.caption("Evaluation uses the same held-out test observations for LSTM and baseline; the test set was not used for LSTM training.")
+    _perf_cards = "".join(
+        f'<div class="opv-mini"><span>{label}</span><strong>{_perf_pct(value)}</strong><div class="opv-track"><i style="width:{max(0,min(100,float(value))) if np.isfinite(value) else 0}%;background:{color}"></i></div></div>'
+        for label,value,color in [("Within ±1 kW",_within_1_pct,"#087f78"),("Within ±3 kW",_within_3_pct,"#087f78"),("Above 3 kW",_above_3_pct,"#b45309")]
+    )
+    _perf_conclusion = ("The saved LSTM reduces both MAE and RMSE compared with the previous-day baseline." if mae_improvement > 0 and rmse_improvement > 0 else "Review the error comparison: the saved LSTM does not improve both error metrics.")
+    from streamlit.components.v1 import html as _validation_frame
+    _validation_frame(f"""
+    <html><head><meta charset="utf-8"></head><body style="margin:0;font-family:Arial,sans-serif">
+    <style>
+    .opv-validation {{background:#f7faff;border:1px solid #cddded;border-radius:14px;padding:18px;color:#172b46!important;font-size:15px;line-height:1.45}}
+    .opv-validation h3,.opv-validation h4 {{color:#17365d!important;margin:0 0 8px!important;padding:0!important}}
+    .opv-validation p {{color:#334155!important;margin:8px 0!important}}
+    .opv-mini-grid {{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin:10px 0}}
+    .opv-mini {{background:white;border:1px solid #d7e3ef;border-radius:10px;padding:12px;color:#334155!important}}
+    .opv-mini strong {{display:block;font-size:26px;color:#17365d!important;margin:4px 0}}
+    .opv-scope-tile {{background:#17365d;color:#d4e4f5;border-radius:10px;padding:12px;min-width:0;overflow-wrap:anywhere}}
+    .opv-scope-tile strong {{display:block;color:#fff;font-size:20px;margin-top:6px}}
+    .opv-track {{height:6px;background:#dce4ed;border-radius:8px;overflow:hidden}} .opv-track i {{display:block;height:100%}}
+    .opv-table-scroll {{overflow-x:auto;margin:10px 0}}
+    .opv-validation table {{width:100%;border-collapse:collapse;background:white;font-size:14px;margin:0!important}}
+    .opv-validation th,.opv-validation td {{padding:10px!important;border:1px solid #d7e3ef;color:#17365d!important;text-align:left}}
+    .opv-validation thead th {{background:#17365d;color:white!important}}
+    .opv-validation tbody td:nth-child(3) {{background:#e8f5f3}}
+    .opv-validation .opv-note {{border-left:4px solid #087f78;padding:8px 12px;background:#eaf3fa;margin-top:12px}}
+    @media(max-width:650px) {{.opv-mini-grid {{grid-template-columns:1fr}}}}
+    </style>
+    <section class="opv-validation">
+    <h3>Model Performance &amp; Validation Summary</h3>
+    <p>{_perf_escape(str(_performance_depot))} · Historical held-out validation</p>
+    <div class="opv-mini-grid">
+    <div class="opv-scope-tile">Validation approach<strong>Held-out testing</strong></div>
+    <div class="opv-scope-tile">Evaluation coverage<strong>{len(y_test):,} readings</strong></div>
+    <div class="opv-scope-tile">Grid capacity<strong>{float(st.session_state["grid_limit"]):,.1f} kW</strong></div>
+    </div>
+    <h4>Historical prediction error tolerance</h4>
+    <div class="opv-mini-grid">{_perf_cards}</div>
+    <p>The bands overlap: within ±1 kW is included in within ±3 kW. These are descriptive error bands, not operational acceptance thresholds or error-free prediction rates.</p>
+    <h4>Comparison with previous-day same-time baseline</h4>
+    <div class="opv-table-scroll"><table><thead><tr><th>Metric</th><th>Baseline</th><th>Saved LSTM</th><th>Comparison</th></tr></thead><tbody>{_perf_table}</tbody></table></div>
+    <p>Both models are evaluated on the same held-out observations, excluded from LSTM training.</p>
+    <div class="opv-note"><h4>Evaluation conclusion</h4><p>{_perf_conclusion} Recorded breach recall: {_perf_escape(str(model_meta['metrics_xgb']['recall']))}. Use for exploratory demand forecasting and capacity planning with supplementary risk checks. These results do not establish multi-step or hybrid forecast accuracy.</p></div>
+    </section>
+    </body></html>
+    """, height=890, scrolling=True)
 
     st.subheader(
-        f"Held-Out Test Analysis — {y_test.index.min():%d %b %Y} to {y_test.index.max():%d %b %Y}"
+        "Held-Out Test Analysis"
     )
 
     # Full held-out test metrics. The 7-day plots below are visual zooms only.
@@ -8873,7 +8798,7 @@ elif nav_selection == "⚙️ Model Performance":
         _optivolt_plotly_chart(fig_hist_zoom, use_container_width=True)
 
     # New experiments are optional and never displace the original historical evidence.
-    with st.expander("Advanced Training & Model Comparison", expanded=False):
+    with st.expander("Optional research experiments (separate from saved-model evaluation)", expanded=False):
         # Depot-specific four-model experiment: opt-in only, with persistent results.
         st.markdown(f"""<div class="ov-depot-navy"><h3>Four-model evidence · {_html_escape(str(_performance_depot))}</h3>
             <div class="ov-muted">Compare models using this depot's own chronological held-out readings.

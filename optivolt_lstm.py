@@ -8208,7 +8208,7 @@ elif nav_selection == "⚙️ Model Performance":
     @media(max-width:650px) {{.facts {{grid-template-columns:1fr}}}}
     </style></head><body><section class="scope">
     <h2>Saved LSTM Model Evaluation</h2>
-    <p>Historical held-out evidence · Previous-day same-time baseline comparison</p>
+    <p>Historical held-out evidence · Previous-day same-time baseline comparison{ " · Separate original evaluation, not the latest four-model experiment" if _performance_depot == "Bexleyheath" else "" }</p>
     <div class="facts">
     <div class="fact"><span>Selected depot</span><strong>{_evaluation_escape(str(st.session_state['current_depot']))}</strong></div>
     <div class="fact"><span>Validation approach</span><strong>Held-out testing</strong></div>
@@ -8277,18 +8277,40 @@ elif nav_selection == "⚙️ Model Performance":
     within_1_value = _perf_pct(_within_1_pct)
     within_3_value = _perf_pct(_within_3_pct)
     above_3_value = _perf_pct(_above_3_pct)
+    # Keep the original saved-model diagnostics separate from the latest experiment.
+    _comparison_metrics = model_meta
+    _comparison_heading = "Comparison with previous-day same-time baseline"
+    _comparison_scope = "Both models are evaluated on the same held-out observations, excluded from LSTM training."
+    _validation_scope = "Historical held-out validation"
+    _comparison_available = True
+    if _performance_depot == "Bexleyheath":
+        _validation_scope = "Original saved-model diagnostics · separate from latest four-model experiment"
+        _comparison_heading += " · latest four-model experiment"
+        _comparison_scope = "Same 5,616 held-out readings and 17 kW threshold as the nine-criteria scorecard. The error-tolerance cards above belong to the separate original saved-model evaluation."
+        try:
+            _latest_comparison = pd.read_csv(Path(__file__).resolve().parent / "bexleyheath_latest" / "metrics.csv").set_index("Model", verify_integrity=True)
+            def _latest_pair_metrics(name):
+                row = _latest_comparison.loc[name]
+                values = [float(row[k]) for k in ("MAE_kW", "RMSE_kW", "Breach_Recall", "False_Alarm_Ratio")]
+                if not np.isfinite(values).all():
+                    raise ValueError("Non-finite comparison metrics")
+                return dict(mae=values[0], rmse=values[1], recall=f"{100*values[2]:.2f}%", far=f"{100*values[3]:.2f}%")
+            _comparison_metrics = dict(metrics_baseline=_latest_pair_metrics("Previous-day same-time"), metrics_xgb=_latest_pair_metrics("LSTM"))
+        except Exception:
+            _comparison_available = False
+            _comparison_scope = "Latest experiment metrics unavailable; original saved-model values are not substituted."
     mae_improvement = (
         100.0
-        * (model_meta["metrics_baseline"]["mae"] - model_meta["metrics_xgb"]["mae"])
-        / model_meta["metrics_baseline"]["mae"]
-        if model_meta["metrics_baseline"]["mae"] > 0
+        * (_comparison_metrics["metrics_baseline"]["mae"] - _comparison_metrics["metrics_xgb"]["mae"])
+        / _comparison_metrics["metrics_baseline"]["mae"]
+        if _comparison_metrics["metrics_baseline"]["mae"] > 0
         else 0.0
     )
     rmse_improvement = (
         100.0
-        * (model_meta["metrics_baseline"]["rmse"] - model_meta["metrics_xgb"]["rmse"])
-        / model_meta["metrics_baseline"]["rmse"]
-        if model_meta["metrics_baseline"]["rmse"] > 0
+        * (_comparison_metrics["metrics_baseline"]["rmse"] - _comparison_metrics["metrics_xgb"]["rmse"])
+        / _comparison_metrics["metrics_baseline"]["rmse"]
+        if _comparison_metrics["metrics_baseline"]["rmse"] > 0
         else 0.0
     )
 
@@ -8299,14 +8321,19 @@ elif nav_selection == "⚙️ Model Performance":
         ("False alarm ratio", "far", "", "Lower is better"),
     ]
     _perf_table = "".join(
-        "<tr><th scope='row'>" + _perf_escape(label) + "</th><td>" + _perf_escape(str(model_meta['metrics_baseline'][key])+unit) + "</td><td><strong>" + _perf_escape(str(model_meta['metrics_xgb'][key])+unit) + "</strong></td><td>" + _perf_escape(change) + "</td></tr>"
+        "<tr><th scope='row'>" + _perf_escape(label) + "</th><td>" + _perf_escape(str(_comparison_metrics['metrics_baseline'][key])+unit) + "</td><td><strong>" + _perf_escape(str(_comparison_metrics['metrics_xgb'][key])+unit) + "</strong></td><td>" + _perf_escape(change) + "</td></tr>"
         for label,key,unit,change in _perf_rows
     )
+    if not _comparison_available:
+        _perf_table = '<tr><td colspan="4">Latest experiment comparison unavailable.</td></tr>'
     _perf_cards = "".join(
         f'<div class="opv-mini"><span>{label}</span><strong>{_perf_pct(value)}</strong><div class="opv-track"><i style="width:{max(0,min(100,float(value))) if np.isfinite(value) else 0}%;background:{color}"></i></div></div>'
         for label,value,color in [("Within ±1 kW",_within_1_pct,"#087f78"),("Within ±3 kW",_within_3_pct,"#087f78"),("Above 3 kW",_above_3_pct,"#b45309")]
     )
     _perf_conclusion = ("The saved LSTM reduces both MAE and RMSE compared with the previous-day baseline." if mae_improvement > 0 and rmse_improvement > 0 else "Review the error comparison: the saved LSTM does not improve both error metrics.")
+    if not _comparison_available:
+        _perf_conclusion = "Latest experiment comparison unavailable."
+    _comparison_recall = str(_comparison_metrics["metrics_xgb"]["recall"]) if _comparison_available else "N/A"
     from streamlit.components.v1 import html as _validation_frame
     _validation_frame(f"""
     <html><head><meta charset="utf-8"></head><body style="margin:0;font-family:Arial,sans-serif">
@@ -8330,7 +8357,7 @@ elif nav_selection == "⚙️ Model Performance":
     </style>
     <section class="opv-validation">
     <h3>Model Performance &amp; Validation Summary</h3>
-    <p>{_perf_escape(str(_performance_depot))} · Historical held-out validation</p>
+    <p>{_perf_escape(str(_performance_depot))} · {_perf_escape(_validation_scope)}</p>
     <div class="opv-mini-grid">
     <div class="opv-scope-tile">Validation approach<strong>Held-out testing</strong></div>
     <div class="opv-scope-tile">Evaluation coverage<strong>{len(y_test):,} readings</strong></div>
@@ -8339,10 +8366,10 @@ elif nav_selection == "⚙️ Model Performance":
     <h4>Historical prediction error tolerance</h4>
     <div class="opv-mini-grid">{_perf_cards}</div>
     <p>The bands overlap: within ±1 kW is included in within ±3 kW. These are descriptive error bands, not operational acceptance thresholds or error-free prediction rates.</p>
-    <h4>Comparison with previous-day same-time baseline</h4>
+    <h4>{_perf_escape(_comparison_heading)}</h4>
     <div class="opv-table-scroll"><table><thead><tr><th>Metric</th><th>Baseline</th><th>Saved LSTM</th><th>Comparison</th></tr></thead><tbody>{_perf_table}</tbody></table></div>
-    <p>Both models are evaluated on the same held-out observations, excluded from LSTM training.</p>
-    <div class="opv-note"><h4>Evaluation conclusion</h4><p>{_perf_conclusion} Recorded breach recall: {_perf_escape(str(model_meta['metrics_xgb']['recall']))}. Use for exploratory demand forecasting and capacity planning with supplementary risk checks. These results do not establish multi-step or hybrid forecast accuracy.</p></div>
+    <p>{_perf_escape(_comparison_scope)}</p>
+    <div class="opv-note"><h4>Evaluation conclusion</h4><p>{_perf_conclusion} Recorded breach recall: {_perf_escape(_comparison_recall)}. Use for exploratory demand forecasting and capacity planning with supplementary risk checks. These results do not establish multi-step or hybrid forecast accuracy.</p></div>
     </section>
     </body></html>
     """, height=890, scrolling=True)
