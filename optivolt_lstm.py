@@ -3766,15 +3766,23 @@ if (st.session_state.get("_optivolt_requested_section") == "📜 Archive History
         st.warning("Selected depot is unavailable. Review Depot Setup.")
         st.stop()
     try:
-        _archive_active = _archive_dep.registry().get(_archive_target, {}).get("active")
-        _archive_versions = _archive_dep.available_versions(_archive_target)
+        import long_term_lstm as _archive_long
+        _archive_short_versions = _archive_dep.available_versions(_archive_target)
+        _archive_long_versions = _archive_long.evaluation_versions(_archive_target)
+        _archive_family = st.radio("Forecasting model", ["LSTM 1", "LSTM 2"],
+            index=1 if _archive_long_versions and not _archive_short_versions else 0,
+            horizontal=True, key=f"archive_family_{_archive_target}")
+        _archive_is_long = _archive_family == "LSTM 2"
+        _archive_active = (_archive_long.active_version(_archive_target) if _archive_is_long else
+            _archive_dep.registry().get(_archive_target, {}).get("active"))
+        _archive_versions = _archive_long_versions if _archive_is_long else _archive_short_versions
         if not _archive_versions:
-            st.info("No saved evaluation is available for this depot. Train and evaluate a model in Depot Setup.")
+            st.info(f"No saved {_archive_family} evaluation is available for this depot. Select the other model type or review Depot Setup.")
             st.stop()
         _archive_version = st.selectbox("Saved evaluation version", _archive_versions,
             index=_archive_versions.index(_archive_active) if _archive_active in _archive_versions else 0,
-            key=f"registered_archive_version_{_archive_target}")
-        _archive_path = _archive_dep.depot_dir(_archive_target) / "versions" / _archive_version / "metadata.json"
+            key=f"registered_archive_version_{_archive_target}_{_archive_family}")
+        _archive_path = _archive_dep.depot_dir(_archive_target) / ("long_versions" if _archive_is_long else "versions") / _archive_version / "metadata.json"
         if not _archive_path.is_file():
             st.info("No saved evaluation metadata is available for this version.")
             st.stop()
@@ -3782,10 +3790,21 @@ if (st.session_state.get("_optivolt_requested_section") == "📜 Archive History
         if _archive_meta.get("depot") != _archive_target or not _archive_meta.get("candidate_metrics"):
             st.warning("Verified evaluation results are unavailable for this depot and version.")
             st.stop()
-        st.metric("Held-out observations", f"{int(_archive_meta.get('heldout_rows', 0)):,}")
-        st.caption(f"Model version: {_archive_version} · Historical data through: {_archive_meta.get('data_through', 'Not recorded')}")
-        st.dataframe(pd.DataFrame([_archive_meta["candidate_metrics"]]), hide_index=True, use_container_width=True)
-        st.info("This model version stores summary evaluation metrics, not individual timestamped predictions and residuals. A row-level historical archive is not available. No other depot's data is substituted.")
+        _archive_cols = st.columns(3)
+        _archive_cols[0].metric("Model version", _archive_version)
+        _archive_cols[1].metric("Activation status", "Active" if _archive_version == _archive_active else "Saved candidate")
+        _archive_count = _archive_meta.get("test_windows" if _archive_is_long else "heldout_rows")
+        _archive_cols[2].metric("Held-out windows" if _archive_is_long else "Held-out observations", f"{int(_archive_count):,}" if _archive_count is not None else "Not recorded")
+        st.caption(f"Historical data through: {_archive_meta.get('last_observation' if _archive_is_long else 'data_through', 'Not recorded')}")
+        _archive_metrics = _archive_meta["candidate_metrics"]
+        _archive_base = _archive_meta.get("baseline_metrics" if _archive_is_long else "previous_day_baseline_metrics") or {}
+        _archive_table = {"Criterion": list(dict.fromkeys([*_archive_metrics, *_archive_base]))}
+        _archive_table[_archive_family] = [_archive_metrics.get(k) for k in _archive_table["Criterion"]]
+        if _archive_base:
+            _archive_table["30-day persistence" if _archive_is_long else "Previous-day baseline"] = [_archive_base.get(k) for k in _archive_table["Criterion"]]
+        st.subheader("Saved historical evaluation")
+        st.dataframe(pd.DataFrame(_archive_table), hide_index=True, use_container_width=True)
+        st.caption("Saved training-time metrics only. Individual timestamped predictions and residuals are not stored by this model version. No other depot's data is substituted.")
     except Exception as _archive_exc:
         st.error(f"Archive unavailable for {_archive_target}: {_archive_exc}")
     st.stop()
