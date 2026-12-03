@@ -1266,6 +1266,44 @@ def render_fast_forecast(name):
     v = registry().get(name, {})
     st.markdown(f'<span class="ov-pill">Depot: {name} · Model: {v.get("active", "original")}</span>', unsafe_allow_html=True)
 
+    # Registered depots: explain readiness before presenting forecast controls.
+    if name not in BUILTIN:
+        from streamlit.components.v1 import html as readiness_frame
+        source = data_path(name)
+        model_file, scaler_file = active_paths(name)
+        model_ready = model_file.is_file() and scaler_file.is_file()
+        data_ready = False
+        count = 0
+        try:
+            if source is not None and source.is_file():
+                series = _regular(observations(name))
+                count = len(series)
+                if count >= 97:
+                    _windows(series)
+                    data_ready = True
+        except (ValueError, OSError, KeyError, TypeError):
+            pass
+        ready = data_ready and model_ready
+        status = 'Short-term prerequisites available' if ready else 'Model or data preparation required'
+        detail = ('Choose a forecast horizon below. Additional history may be required for extended forecasts.' if ready else
+                  'Open Depot Setup, choose Add / Update Depot Data & Model, select this depot, validate the observations, train a candidate and explicitly activate it.' if not model_ready else
+                  'Upload or correct historical observations in Depot Setup before forecasting.')
+        rows = [('Historical readings', f'{count:,} regularised readings'),
+                ('Short-term input check', 'Passed' if data_ready else 'Needs attention'),
+                ('Saved LSTM 1 and scaler', 'Available' if model_ready else 'Not available')]
+        cells = ''.join('<div class="tile"><small>'+html.escape(k)+'</small><strong>'+html.escape(val)+'</strong></div>' for k,val in rows)
+        readiness_frame('<!doctype html><html><head><style>body{margin:0;font:15px/1.4 Arial,sans-serif;color:white}.panel{background:#102b4d;border-radius:15px;padding:18px;box-sizing:border-box}h2{color:#91e5dd;margin:0 0 5px;font-size:21px}.tiles{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:9px;margin:12px 0}.tile{background:#214465;padding:12px;border-radius:9px}small,strong{display:block}small{color:#bdebe8}strong{margin-top:5px}p{margin:8px 0 0;color:#e5efff}</style></head><body><div class="panel"><h2>Depot Model Readiness</h2>'+html.escape(str(name))+' · '+html.escape(status)+'<div class="tiles">'+cells+'</div><p>'+html.escape(detail)+'</p></div></body></html>', height=245, scrolling=True)
+        if not ready:
+            if st.button('Go to Depot Setup', type='primary', use_container_width=True, key=f'readiness_setup_{_slug(name)}'):
+                destination = st.session_state.get('_optivolt_pages_by_section', {}).get('🏢 Depots Setup')
+                if destination is not None:
+                    st.switch_page(destination)
+                else:
+                    st.info('Open Depot Setup from the sidebar and select this depot.')
+            st.caption('Forecasting remains unavailable until the required data and model files are present. No model is trained automatically.')
+            st.session_state.pop(f'run_fast_forecast_{_slug(name)}_result', None)
+            return
+
     st.markdown(
         '<div class="ov-section"><strong>⚙️ Forecast settings</strong>'
         '<small>Purpose · horizon · capacity · method</small></div>',
