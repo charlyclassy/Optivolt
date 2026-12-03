@@ -4377,7 +4377,18 @@ try:
                             st.caption("Observed readings and future predictions cover different periods. Recursive forecasts can smooth short-term fluctuations; this comparison is not an accuracy evaluation.")
                         _registered_card_grid("Capacity Outlook", f"Planning threshold: {_cap:g} kW", [("Baseline energy", f"{np.sum(_base)*SAMPLING_MINUTES/60:.1f} kWh", "Forecast window"), ("Scenario energy", f"{np.sum(_scenario)*SAMPLING_MINUTES/60:.1f} kWh", "Forecast window"), ("Peak headroom", f"{_cap-np.max(_scenario):.2f} kW", "Capacity minus scenario peak"), ("Time above capacity", f"{np.sum(_scenario > _cap)*SAMPLING_MINUTES} min", "Cumulative duration")], performance=True)
                         _risk = "Capacity exceeded" if np.any(_scenario > _cap) else "No modelled capacity exceedance"
-                        st.markdown('<div style="background:#FDE8E8;border:1px solid #B91C1C;border-radius:12px;padding:16px;color:#991B1B!important;-webkit-text-fill-color:#991B1B!important;font-weight:700">Capacity exceeded</div>', unsafe_allow_html=True) if np.any(_scenario > _cap) else st.success(_risk)
+                        if np.any(_scenario > _cap):
+                            from streamlit.components.v1 import html as _capacity_warning_frame
+                            _warning_peak = float(np.max(_scenario))
+                            _warning_minutes = int(np.sum(_scenario > _cap) * SAMPLING_MINUTES)
+                            _warning_hours, _warning_remainder = divmod(_warning_minutes, 60)
+                            _capacity_warning_frame(f'''<div style="box-sizing:border-box;background:#FDE8E8;border:1px solid #B91C1C;border-left:6px solid #B91C1C;border-radius:14px;padding:18px;font-family:Arial,sans-serif;color:#7F1D1D;line-height:1.5">
+                            <div style="font-size:22px;font-weight:750;color:#B91C1C">Capacity exceeded — High risk</div>
+                            <div style="margin:8px 0">Projected peak <b>{_warning_peak:.2f} kW</b> exceeds the configured capacity of <b>{_cap:.2f} kW</b> by <b>{_warning_peak-_cap:.2f} kW</b>.</div>
+                            <div><b>Time above capacity:</b> {_warning_hours} h {_warning_remainder:02d} min (cumulative).</div>
+                            <div style="border-top:1px solid #F5B7B7;margin-top:12px;padding-top:10px"><b>Recommended action:</b> Consider managed or staggered charging and review grid capacity before accommodating the proposed demand growth.</div></div>''', height=245, scrolling=True)
+                        else:
+                            st.success(_risk)
                         st.caption("A load cap is a hypothetical operational constraint, not proof that the depot can enforce it. Suppressed charging energy may need to be delivered later or elsewhere." + (" A borrowed LSTM has not been validated on this depot." if not _native else ""))
                         st.caption(f"Model assigned to {_depot}. These are scenario estimates, not validated model-performance results." if _native else f"Transfer model: {_source} → {_depot}. These are scenario estimates, not validated {_depot} model-performance results. "
                                    "Validate the borrowed model on this depot before operational decisions.")
