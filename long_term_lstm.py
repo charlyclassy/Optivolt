@@ -112,16 +112,36 @@ def render_versions(depot):
             m=json.loads((p/'metadata.json').read_text())
             if m['depot']==depot and m['version']==p.name and (p/'model.keras').is_file(): versions.append(p.name)
         except (OSError,ValueError,KeyError): pass
-    st.markdown('#### LSTM 2 — Long-term model version control')
+    from html import escape
     active=du.registry().get(depot,{}).get('active_long','original')
-    st.write('Active LSTM 2: '+(active if active in versions else 'Not available'))
-    if not versions: return
+    status=escape(active) if active in versions else 'Not activated / files unavailable'
+    st.markdown(f"""<div style="background:#102b4e;border-radius:18px;padding:22px;color:#ffffff;margin:12px 0;border-top:3px solid #35c3c5">
+    <div style="font-size:23px;font-weight:750;color:#a5e9e6">LSTM 2 — Long-term model version control</div>
+    <div style="margin-top:10px;color:#ffffff">Selected depot: <b>{escape(str(depot))}</b></div>
+    <div style="margin-top:12px;background:#204466;padding:14px;border-radius:12px"><span style="color:#b8e5ec">Active LSTM 2</span><div style="font-size:21px;font-weight:700;color:#ffffff">{status}</div></div></div>""",unsafe_allow_html=True)
+    if not versions:
+        st.info('No saved long-term model. Train an LSTM 2 candidate before activation.')
+        return
     choice=st.selectbox('Choose LSTM 2 version',versions,index=versions.index(active) if active in versions else 0,key='long_version_'+du._slug(depot))
-    if st.button('Activate selected LSTM 2',key='long_activate_'+du._slug(depot)):
+    if st.button('Activate selected LSTM 2',key='long_activate_'+du._slug(depot),type='primary',disabled=choice==active):
         d=du.registry(); d.setdefault(depot,{})['active_long']=choice; du._save_registry(d); st.rerun()
     meta=json.loads((version_folder(depot,choice)/'metadata.json').read_text())
     if 'candidate_metrics' in meta:
-        st.dataframe(pd.DataFrame([{'Model':'LSTM 2',**meta['candidate_metrics']},{'Model':'30-day persistence',**meta['baseline_metrics']}]),hide_index=True)
+        c=meta['candidate_metrics']; base=meta.get('baseline_metrics',{})
+        def fmt(v):
+            try:
+                return f'{float(v):.3f}' if np.isfinite(float(v)) else 'N/A'
+            except (TypeError,ValueError): return 'N/A'
+        tiles=''.join(f'<div style="background:#204466;border-radius:12px;padding:15px;flex:1;min-width:125px"><div style="color:#b8e5ec">{escape(k)}</div><div style="font-size:25px;font-weight:700;color:#fff">{fmt(c.get(k))}</div></div>' for k in ('MAE (kW)','RMSE (kW)','R²','Breach recall (%)'))
+        keys=list(dict.fromkeys([*c,*base]))
+        rows=''.join(f'<tr><td style="padding:10px;border-bottom:1px solid #365777;color:#e0edf8">{escape(k)}</td><td style="padding:10px;border-bottom:1px solid #365777;color:#fff;font-weight:700">{fmt(c.get(k))}</td><td style="padding:10px;border-bottom:1px solid #365777;color:#e0edf8">{fmt(base.get(k))}</td></tr>' for k in keys)
+        st.markdown(f"""<div style="background:#102b4e;border-radius:18px;padding:22px;color:#fff;margin-top:16px">
+        <div style="font-size:23px;font-weight:750;color:#a5e9e6">Long-term model evaluation</div>
+        <div style="color:#e0edf8;margin:8px 0 16px">Selected version: {escape(choice)} · Held-out forecast evaluation</div>
+        <div style="display:flex;flex-wrap:wrap;gap:12px">{tiles}</div>
+        <div style="font-size:18px;font-weight:700;color:#a5e9e6;margin:20px 0 10px">Comparison with 30-day persistence</div>
+        <table style="width:100%;border-collapse:collapse;background:#173758;color:#fff;text-align:left"><thead><tr><th style="padding:10px;color:#a5e9e6">Evaluation criterion</th><th style="padding:10px;color:#a5e9e6">LSTM 2</th><th style="padding:10px;color:#a5e9e6">Persistence</th></tr></thead><tbody>{rows}</tbody></table>
+        <div style="color:#d5e5f4;margin-top:14px;font-size:14px">N/A means the metric is undefined or not recorded. Evaluation results do not guarantee future accuracy.</div></div>""",unsafe_allow_html=True)
 
 
 def forecast(depot, history, hours):
