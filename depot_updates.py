@@ -1440,9 +1440,19 @@ def render_fast_forecast(name):
     _long = method.startswith('Dedicated')
     _idx = int(_long)
     _base, _risk = (_records[_idx][1], _records[_idx][2]) if len(_records) > _idx else ({}, {})
-    _matching = data_path(name) == _builtin_file(name) and (_long or v.get('active', 'original') == 'original')
+    _version = v.get('active_long' if _long else 'active', 'original')
+    _matching = name in BUILTIN and data_path(name) == _builtin_file(name) and _version == 'original'
+    _saved = None
+    if _version != 'original' and re.fullmatch(r'v[0-9]+', str(_version)):
+        try:
+            _folder = depot_dir(name) / ('long_versions' if _long else 'versions') / _version
+            _meta = json.loads((_folder / 'metadata.json').read_text(encoding='utf-8'))
+            if _meta.get('depot') == name and _meta.get('version') == _version and (_folder / 'model.keras').is_file() and (_long or (_folder / 'scalers.npz').is_file()):
+                _saved = _meta
+        except (OSError, ValueError, TypeError):
+            pass
     render_reliability(_long, _base if _matching else {}, _risk if _matching else {},
-                       scenario_selected or (hours > 72 and not _long), hours)
+                       scenario_selected or (hours > 72 and not _long), hours, saved=_saved)
     with st.container(key="ov_forecast_methods_contrast"):
         with st.expander('Forecast methods and limitations', expanded=False):
             st.write('LSTM 1 uses recursive predictions up to 72 hours. Extended hybrid forecasts use historical profiles after that. LSTM 2 provides a direct 30-day forecast after the latest observations when available. These are different evaluation scopes, not a matched comparison.')

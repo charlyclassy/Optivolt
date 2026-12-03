@@ -44,10 +44,10 @@ def _breach_assessment(record):
     return 'All evaluated breach instances detected without false alerts' + suffix + ' Verify future capacity independently.', '#86efac'
 
 
-def render_reliability(long, base, risk, indirect, hours):
+def render_reliability(long, base, risk, indirect, hours, saved=None):
     # Require matching combined evidence for counts and metrics.
     record = risk if base and risk else {}
-    mae = _number(base if record else {},'test_mae_kw','.2f')
+    mae = _number(record,'test_mae_kw','.2f')
     points = _number(record,'risk_evaluated_points',',.0f')
     windows = _number(record,'test_windows',',.0f')
     scope = 'Historical evaluation against observed electricity demand'
@@ -55,17 +55,43 @@ def render_reliability(long, base, risk, indirect, hours):
         evidence = f'The model has undergone historical evaluation across {windows} forecasting windows, covering {points} predictions, with an average absolute prediction error of {mae} kW.'
     else:
         evidence = 'Matching historical evaluation figures are incomplete or unavailable.'
+    horizon = '30 days' if long else '72 hours'
+    window_label = 'Evaluation windows'
+    if saved:
+        metrics = saved.get('candidate_metrics') or {}
+        baseline = saved.get('baseline_metrics' if long else 'previous_day_baseline_metrics') or {}
+        mae = _number(metrics, 'MAE (kW)', '.3f')
+        points = _number(metrics, 'Observations', ',.0f')
+        if long:
+            windows = _number(saved, 'test_windows', ',.0f')
+        else:
+            horizon = '15 minutes (one-step)'
+            window_label = 'Held-out observations'
+            windows = _number(saved, 'heldout_rows', ',.0f')
+            if points == 'Unavailable': points = windows
+        scope = 'Saved held-out evaluation · model ' + str(saved.get('version', ''))
+        evidence = f'Historical MAE: {mae} kW.' if mae != 'Unavailable' else 'Historical MAE was not recorded.'
+        try:
+            m, b = float(metrics['MAE (kW)']), float(baseline['MAE (kW)'])
+            if math.isfinite(m) and math.isfinite(b) and b > 0:
+                change = (b-m)/b*100
+                evidence += f' Baseline MAE: {b:.3f} kW; {abs(change):.1f}% {"lower" if change >= 0 else "higher"} error than baseline.'
+        except (KeyError, TypeError, ValueError): pass
+        if not long:
+            evidence += ' One-step evaluation does not validate recursive or hybrid forecast accuracy.'
+        else:
+            evidence += ' Overlapping evaluation windows count forecast instances, not unique timestamps.'
     application = ('Supports long-term electricity demand forecasting, fleet growth scenario analysis and exploratory capacity planning.' if long else 'Supports short-term electricity demand forecasting and exploratory operational planning.')
-    if indirect:
+    if indirect and not saved:
         scope = 'Historical LSTM evaluation against observed electricity demand (LSTM component only)'
     body = ('<div class="sub">'+escape(scope)+'</div><div class="grid">'
             +_metric('Average prediction error (MAE)',mae+' kW' if mae!='Unavailable' else mae)
-            +_metric('Evaluated predictions',points)+_metric('Evaluation horizon','30 days' if long else '72 hours')
-            +_metric('Evaluation windows',windows)+'</div><hr>'
+            +_metric('Evaluated predictions',points)+_metric('Evaluation horizon',horizon)
+            +_metric(window_label,windows)+'</div><hr>'
             +'<strong style="color:#8ce3da">Historical forecasting evidence</strong>'
             +'<p>'+escape(evidence)+'</p><hr>'
             +'<strong style="color:#8ce3da">Forecasting application</strong><p>'+escape(application)+'</p>')
-    _render(('LSTM 2' if long else 'LSTM 1')+' · Forecast Reliability',body,460 if indirect else 440)
+    _render(('LSTM 2' if long else 'LSTM 1')+' · Forecast Reliability',body,540 if saved else (460 if indirect else 440))
 
 
 def render_outlook(name, peak, capacity, risk, method):
