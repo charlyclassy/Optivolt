@@ -7865,6 +7865,29 @@ elif nav_selection == "⚙️ Model Performance":
             default=_available_metrics[:5], key="depot_performance_metric_selection",
             help="Five criteria are selected by default. Choose any combination of ten."
         )
+    # Use the latest experiment rows only for Bexleyheath performance diagnostics.
+    _latest_prediction_rows = None
+    if _performance_depot == "Bexleyheath":
+        _prediction_root = Path(__file__).resolve().parent
+        _prediction_path = _prediction_root / "bexleyheath_latest" / "predictions.csv"
+        if not _prediction_path.exists():
+            _prediction_path = _prediction_root / "experiments" / "short_term_and_30day_forecasting" / "tables" / "short_term_test_predictions.csv"
+        try:
+            _latest_prediction_rows = pd.read_csv(_prediction_path, parse_dates=["timestamp"]).sort_values("timestamp")
+            _fields = ["actual_kw", "baseline_kw", "random_forest_kw", "xgboost_kw", "lstm_kw"]
+            if (len(_latest_prediction_rows) != 5616 or _latest_prediction_rows["timestamp"].isna().any()
+                    or _latest_prediction_rows["timestamp"].duplicated().any()
+                    or not np.isfinite(_latest_prediction_rows[_fields].to_numpy(dtype=float)).all()):
+                raise ValueError("Expected 5,616 complete unique held-out readings")
+            _actual_check = _latest_prediction_rows["actual_kw"].to_numpy(dtype=float)
+            _pred_check = _latest_prediction_rows["lstm_kw"].to_numpy(dtype=float)
+            if not (round(float(mean_absolute_error(_actual_check, _pred_check)), 3) == 0.562
+                    and round(float(np.sqrt(mean_squared_error(_actual_check, _pred_check))), 3) == 1.352
+                    and round(float(r2_score(_actual_check, _pred_check)), 3) == 0.924):
+                raise ValueError("Prediction rows do not match the latest experiment metrics")
+        except Exception as _prediction_error:
+            _latest_prediction_rows = None
+            st.warning(f"Latest Bexleyheath diagnostic predictions unavailable: {_prediction_error}")
     # Final four-model comparison is archived Bexleyheath evidence only.
     if _performance_depot == "Bexleyheath":
         try:
@@ -8107,8 +8130,8 @@ elif nav_selection == "⚙️ Model Performance":
             # Supplementary archived figures use the same saved held-out rows as
             # the comparison table. No fitting or model evaluation runs on page load.
             st.markdown("#### Capacity-breach confusion matrices and additional historical LSTM plots")
-            if FINAL_PREDICTIONS_FILE.exists():
-                _arch = pd.read_csv(FINAL_PREDICTIONS_FILE, parse_dates=["timestamp"])
+            if _latest_prediction_rows is not None:
+                _arch = _latest_prediction_rows.copy()
                 _needed = {"timestamp", "actual_kw", "random_forest_kw", "xgboost_kw", "lstm_kw"}
                 if _needed.issubset(_arch.columns):
                     _arch = _arch.dropna(subset=list(_needed)).sort_values("timestamp")
@@ -8167,9 +8190,9 @@ elif nav_selection == "⚙️ Model Performance":
                                        "numbers are held-out 15-minute intervals.")
                     st.caption("LSTM detects more true breaches, although Random Forest produces slightly fewer false alarms.")
 
-                    st.caption("Earlier archived training history and full held-out trace below belong to a separate experiment; raw predictions for the latest test were not supplied.")
+                    st.caption("Training durations and held-out errors below use the latest experiment. Earlier archived LSTM training history is not substituted.")
                     _loss_image = Path(__file__).resolve().parent / "21_lstm_training_validation_loss.png"
-                    _four_model_training_diagnostics(pd.read_csv(FINAL_METRICS_FILE), archived_lstm_image=_loss_image)
+                    _four_model_training_diagnostics(_cmp)
 
                     st.markdown("#### 3. Full held-out actual vs LSTM predicted demand")
                     _pred = _arch["lstm_kw"].to_numpy(dtype=float)
@@ -8182,11 +8205,11 @@ elif nav_selection == "⚙️ Model Performance":
                         annotation_text="Planning capacity (17.0 kW)")
                     _fig.update_layout(xaxis_title="Held-out date", yaxis_title="Demand (kW)", height=440)
                     st.plotly_chart(_fig, use_container_width=True)
-                    st.caption("Earlier archived held-out test period; not the latest 5,616-reading experiment or a 24-hour recursive forecast.")
+                    st.caption("Latest 5,616-reading held-out experiment; one-step predictions, not a 24-hour recursive forecast.")
                 else:
                     st.info("The archived held-out predictions CSV is missing required columns.")
             else:
-                st.warning("Confusion matrices require heldout_predictions_all_models.csv. Place it alongside optivolt_lstm.py and restart Streamlit.")
+                st.warning("Latest held-out predictions are required for these diagnostics.")
 
         except Exception as _comparison_error:
             st.caption(f"Final comparison CSV could not be displayed: {_comparison_error}")
@@ -8248,497 +8271,391 @@ elif nav_selection == "⚙️ Model Performance":
             "The forecast range is an empirical uncertainty indicator derived from held-out residuals."
         )
 
-    # Custom metric cards are used instead of st.metric so the full labels
-    # remain visible without Streamlit truncating them with ellipses.
-    # Accuracy summary is calculated from the complete held-out dataset,
-    # not from the 7-day diagnostic zoom or illustrative values.
-    _accuracy_actual = np.asarray(y_test.values, dtype=float)
-    _accuracy_pred = np.asarray(xgb_predictions, dtype=float)
-    _accuracy_valid = np.isfinite(_accuracy_actual) & np.isfinite(_accuracy_pred)
-    _accuracy_actual = _accuracy_actual[_accuracy_valid]
-    _accuracy_pred = _accuracy_pred[_accuracy_valid]
-    _accuracy_errors = _accuracy_actual - _accuracy_pred
-    _accuracy_abs_errors = np.abs(_accuracy_errors)
-    _within_1_pct = (100.0 * np.mean(_accuracy_abs_errors <= 1.0)
-                     if _accuracy_abs_errors.size else float("nan"))
-    _within_3_pct = (100.0 * np.mean(_accuracy_abs_errors <= 3.0)
-                     if _accuracy_abs_errors.size else float("nan"))
-    _above_3_pct = (100.0 * np.mean(_accuracy_abs_errors > 3.0)
-                    if _accuracy_abs_errors.size else float("nan"))
-    _heldout_r2 = (float(r2_score(_accuracy_actual, _accuracy_pred))
-                   if _accuracy_actual.size > 1 else float("nan"))
-    _heldout_mae = (float(mean_absolute_error(_accuracy_actual, _accuracy_pred))
-                    if _accuracy_actual.size else float("nan"))
-    _heldout_rmse = (float(np.sqrt(mean_squared_error(_accuracy_actual, _accuracy_pred)))
-                     if _accuracy_actual.size else float("nan"))
-    from html import escape as _perf_escape
-    def _perf_pct(value):
-        return f"{value:.1f}%" if np.isfinite(value) else "N/A"
-    within_1_value = _perf_pct(_within_1_pct)
-    within_3_value = _perf_pct(_within_3_pct)
-    above_3_value = _perf_pct(_above_3_pct)
-    # Keep the original saved-model diagnostics separate from the latest experiment.
-    _comparison_metrics = model_meta
-    _comparison_heading = "Comparison with previous-day same-time baseline"
-    _comparison_scope = "Both models are evaluated on the same held-out observations, excluded from LSTM training."
-    _validation_scope = "Historical held-out validation"
-    _comparison_available = True
-    if _performance_depot == "Bexleyheath":
-        _validation_scope = "Original saved-model diagnostics · separate from latest four-model experiment"
-        _comparison_heading += " · latest four-model experiment"
-        _comparison_scope = "Same 5,616 held-out readings and 17 kW threshold as the nine-criteria scorecard. The error-tolerance cards above belong to the separate original saved-model evaluation."
-        try:
-            _latest_comparison = pd.read_csv(Path(__file__).resolve().parent / "bexleyheath_latest" / "metrics.csv").set_index("Model", verify_integrity=True)
-            def _latest_pair_metrics(name):
-                row = _latest_comparison.loc[name]
-                values = [float(row[k]) for k in ("MAE_kW", "RMSE_kW", "Breach_Recall", "False_Alarm_Ratio")]
-                if not np.isfinite(values).all():
-                    raise ValueError("Non-finite comparison metrics")
-                return dict(mae=values[0], rmse=values[1], recall=f"{100*values[2]:.2f}%", far=f"{100*values[3]:.2f}%")
-            _comparison_metrics = dict(metrics_baseline=_latest_pair_metrics("Previous-day same-time"), metrics_xgb=_latest_pair_metrics("LSTM"))
-        except Exception:
-            _comparison_available = False
-            _comparison_scope = "Latest experiment metrics unavailable; original saved-model values are not substituted."
-    mae_improvement = (
-        100.0
-        * (_comparison_metrics["metrics_baseline"]["mae"] - _comparison_metrics["metrics_xgb"]["mae"])
-        / _comparison_metrics["metrics_baseline"]["mae"]
-        if _comparison_metrics["metrics_baseline"]["mae"] > 0
-        else 0.0
-    )
-    rmse_improvement = (
-        100.0
-        * (_comparison_metrics["metrics_baseline"]["rmse"] - _comparison_metrics["metrics_xgb"]["rmse"])
-        / _comparison_metrics["metrics_baseline"]["rmse"]
-        if _comparison_metrics["metrics_baseline"]["rmse"] > 0
-        else 0.0
-    )
-
-    _perf_rows = [
-        ("Mean absolute error (MAE)", "mae", " kW", f"{mae_improvement:+.1f}% reduction" if mae_improvement >= 0 else f"{abs(mae_improvement):.1f}% increase"),
-        ("Root mean squared error (RMSE)", "rmse", " kW", f"{rmse_improvement:+.1f}% reduction" if rmse_improvement >= 0 else f"{abs(rmse_improvement):.1f}% increase"),
-        ("Breach recall (TPR)", "recall", "", "Higher is better"),
-        ("False alarm ratio", "far", "", "Lower is better"),
-    ]
-    _perf_table = "".join(
-        "<tr><th scope='row'>" + _perf_escape(label) + "</th><td>" + _perf_escape(str(_comparison_metrics['metrics_baseline'][key])+unit) + "</td><td><strong>" + _perf_escape(str(_comparison_metrics['metrics_xgb'][key])+unit) + "</strong></td><td>" + _perf_escape(change) + "</td></tr>"
-        for label,key,unit,change in _perf_rows
-    )
-    if not _comparison_available:
-        _perf_table = '<tr><td colspan="4">Latest experiment comparison unavailable.</td></tr>'
-    _perf_cards = "".join(
-        f'<div class="opv-mini"><span>{label}</span><strong>{_perf_pct(value)}</strong><div class="opv-track"><i style="width:{max(0,min(100,float(value))) if np.isfinite(value) else 0}%;background:{color}"></i></div></div>'
-        for label,value,color in [("Within ±1 kW",_within_1_pct,"#087f78"),("Within ±3 kW",_within_3_pct,"#087f78"),("Above 3 kW",_above_3_pct,"#b45309")]
-    )
-    _perf_conclusion = ("The saved LSTM reduces both MAE and RMSE compared with the previous-day baseline." if mae_improvement > 0 and rmse_improvement > 0 else "Review the error comparison: the saved LSTM does not improve both error metrics.")
-    if not _comparison_available:
-        _perf_conclusion = "Latest experiment comparison unavailable."
-    _comparison_recall = str(_comparison_metrics["metrics_xgb"]["recall"]) if _comparison_available else "N/A"
-    from streamlit.components.v1 import html as _validation_frame
-    _validation_frame(f"""
-    <html><head><meta charset="utf-8"></head><body style="margin:0;font-family:Arial,sans-serif">
-    <style>
-    .opv-validation {{background:#f7faff;border:1px solid #cddded;border-radius:14px;padding:18px;color:#172b46!important;font-size:15px;line-height:1.45}}
-    .opv-validation h3,.opv-validation h4 {{color:#17365d!important;margin:0 0 8px!important;padding:0!important}}
-    .opv-validation p {{color:#334155!important;margin:8px 0!important}}
-    .opv-mini-grid {{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin:10px 0}}
-    .opv-mini {{background:white;border:1px solid #d7e3ef;border-radius:10px;padding:12px;color:#334155!important}}
-    .opv-mini strong {{display:block;font-size:26px;color:#17365d!important;margin:4px 0}}
-    .opv-scope-tile {{background:#17365d;color:#d4e4f5;border-radius:10px;padding:12px;min-width:0;overflow-wrap:anywhere}}
-    .opv-scope-tile strong {{display:block;color:#fff;font-size:20px;margin-top:6px}}
-    .opv-track {{height:6px;background:#dce4ed;border-radius:8px;overflow:hidden}} .opv-track i {{display:block;height:100%}}
-    .opv-table-scroll {{overflow-x:auto;margin:10px 0}}
-    .opv-validation table {{width:100%;border-collapse:collapse;background:white;font-size:14px;margin:0!important}}
-    .opv-validation th,.opv-validation td {{padding:10px!important;border:1px solid #d7e3ef;color:#17365d!important;text-align:left}}
-    .opv-validation thead th {{background:#17365d;color:white!important}}
-    .opv-validation tbody td:nth-child(3) {{background:#e8f5f3}}
-    .opv-validation .opv-note {{border-left:4px solid #087f78;padding:8px 12px;background:#eaf3fa;margin-top:12px}}
-    @media(max-width:650px) {{.opv-mini-grid {{grid-template-columns:1fr}}}}
-    </style>
-    <section class="opv-validation">
-    <h3>Model Performance &amp; Validation Summary</h3>
-    <p>{_perf_escape(str(_performance_depot))} · {_perf_escape(_validation_scope)}</p>
-    <div class="opv-mini-grid">
-    <div class="opv-scope-tile">Validation approach<strong>Held-out testing</strong></div>
-    <div class="opv-scope-tile">Evaluation coverage<strong>{len(y_test):,} readings</strong></div>
-    <div class="opv-scope-tile">Grid capacity<strong>{float(st.session_state["grid_limit"]):,.1f} kW</strong></div>
-    </div>
-    <h4>Historical prediction error tolerance</h4>
-    <div class="opv-mini-grid">{_perf_cards}</div>
-    <p>The bands overlap: within ±1 kW is included in within ±3 kW. These are descriptive error bands, not operational acceptance thresholds or error-free prediction rates.</p>
-    <h4>{_perf_escape(_comparison_heading)}</h4>
-    <div class="opv-table-scroll"><table><thead><tr><th>Metric</th><th>Baseline</th><th>Saved LSTM</th><th>Comparison</th></tr></thead><tbody>{_perf_table}</tbody></table></div>
-    <p>{_perf_escape(_comparison_scope)}</p>
-    <div class="opv-note"><h4>Evaluation conclusion</h4><p>{_perf_conclusion} Recorded breach recall: {_perf_escape(_comparison_recall)}. Use for exploratory demand forecasting and capacity planning with supplementary risk checks. These results do not establish multi-step or hybrid forecast accuracy.</p></div>
-    </section>
-    </body></html>
-    """, height=890, scrolling=True)
-
-    st.subheader(
-        "Held-Out Test Analysis"
-    )
-
-    # Full held-out test metrics. The 7-day plots below are visual zooms only.
-    residuals = y_test.values - xgb_predictions
-    test_start_label = y_test.index.min().strftime("%d %b %Y")
-    test_end_label = y_test.index.max().strftime("%d %b %Y")
-    r2 = r2_score(y_test.values, xgb_predictions)
-
-    zoom_days = 7
-    zoom_end = y_test.index.max()
-    zoom_start = zoom_end - pd.Timedelta(days=zoom_days)
-    zoom_mask = y_test.index >= zoom_start
-    y_test_zoom = y_test.loc[zoom_mask]
-    xgb_predictions_zoom = np.asarray(xgb_predictions)[zoom_mask]
-    residuals_zoom = residuals[zoom_mask]
-    zoom_start_label = y_test_zoom.index.min().strftime("%d %b %Y %H:%M")
-    zoom_end_label = y_test_zoom.index.max().strftime("%d %b %Y %H:%M")
-
-    st.caption("All performance scores and percentage charts use the complete held-out test set; the optional 7-day comparison is for visual inspection.")
-
-    # The dense full-period timeline is intentionally omitted. The scatter plot
-    # below evaluates all held-out observations, and the optional 7-day view
-    # preserves an interpretable demand-over-time comparison.
-
-    # Primary visual: actual versus predicted across all held-out observations
-    # One scatter view is retained to avoid redundant/less-informative zooming.
-    scatter_max_raw = float(max(y_test.max(), xgb_predictions.max()))
-    scatter_max = max(1.0, np.ceil(scatter_max_raw * 1.05))
-
-    st.subheader("LSTM Prediction Agreement — Full Held-Out Test Set")
-    st.caption(
-        f"R² = **{r2:.3f}** | "
-        f"MAE = **{model_meta['metrics_xgb']['mae']} kW** | "
-        f"RMSE = **{model_meta['metrics_xgb']['rmse']} kW**"
-    )
-
-    fig_scat_full = go.Figure()
-    fig_scat_full.add_trace(
-        go.Scatter(
-            x=y_test.values,
-            y=xgb_predictions,
-            mode="markers",
-            marker=dict(size=5, opacity=0.42, color="#1D4ED8"),
-            name="Held-out observations",
-            hovertemplate=(
-                "Actual: %{x:.2f} kW"
-                "<br>Predicted: %{y:.2f} kW"
-                "<extra></extra>"
-            ),
+    if _performance_depot != "Bexleyheath" or _latest_prediction_rows is not None:
+        _diagnostic_actual = y_test
+        _diagnostic_pred = xgb_predictions
+        if _performance_depot == "Bexleyheath" and _latest_prediction_rows is not None:
+            _diagnostic_actual = _latest_prediction_rows.set_index("timestamp")["actual_kw"]
+            _diagnostic_pred = _latest_prediction_rows["lstm_kw"].to_numpy(dtype=float)
+        # Custom metric cards are used instead of st.metric so the full labels
+        # remain visible without Streamlit truncating them with ellipses.
+        # Accuracy summary is calculated from the complete held-out dataset,
+        # not from the 7-day diagnostic zoom or illustrative values.
+        _accuracy_actual = np.asarray(_diagnostic_actual.values, dtype=float)
+        _accuracy_pred = np.asarray(_diagnostic_pred, dtype=float)
+        _accuracy_valid = np.isfinite(_accuracy_actual) & np.isfinite(_accuracy_pred)
+        _accuracy_actual = _accuracy_actual[_accuracy_valid]
+        _accuracy_pred = _accuracy_pred[_accuracy_valid]
+        _accuracy_errors = _accuracy_actual - _accuracy_pred
+        _accuracy_abs_errors = np.abs(_accuracy_errors)
+        _within_1_pct = (100.0 * np.mean(_accuracy_abs_errors <= 1.0)
+                         if _accuracy_abs_errors.size else float("nan"))
+        _within_3_pct = (100.0 * np.mean(_accuracy_abs_errors <= 3.0)
+                         if _accuracy_abs_errors.size else float("nan"))
+        _above_3_pct = (100.0 * np.mean(_accuracy_abs_errors > 3.0)
+                        if _accuracy_abs_errors.size else float("nan"))
+        _heldout_r2 = (float(r2_score(_accuracy_actual, _accuracy_pred))
+                       if _accuracy_actual.size > 1 else float("nan"))
+        _heldout_mae = (float(mean_absolute_error(_accuracy_actual, _accuracy_pred))
+                        if _accuracy_actual.size else float("nan"))
+        _heldout_rmse = (float(np.sqrt(mean_squared_error(_accuracy_actual, _accuracy_pred)))
+                         if _accuracy_actual.size else float("nan"))
+        from html import escape as _perf_escape
+        def _perf_pct(value):
+            return f"{value:.1f}%" if np.isfinite(value) else "N/A"
+        within_1_value = _perf_pct(_within_1_pct)
+        within_3_value = _perf_pct(_within_3_pct)
+        above_3_value = _perf_pct(_above_3_pct)
+        # Keep the original saved-model diagnostics separate from the latest experiment.
+        _comparison_metrics = model_meta
+        _comparison_heading = "Comparison with previous-day same-time baseline"
+        _comparison_scope = "Both models are evaluated on the same held-out observations, excluded from LSTM training."
+        _validation_scope = "Historical held-out validation"
+        _comparison_available = True
+        if _performance_depot == "Bexleyheath":
+            _validation_scope = "Latest four-model experiment · held-out diagnostics"
+            _comparison_heading += " · latest four-model experiment"
+            _comparison_scope = "Same 5,616 held-out readings and 17 kW threshold as the nine-criteria scorecard. The error-tolerance cards and diagnostic plots use these same readings."
+            try:
+                _latest_comparison = pd.read_csv(Path(__file__).resolve().parent / "bexleyheath_latest" / "metrics.csv").set_index("Model", verify_integrity=True)
+                def _latest_pair_metrics(name):
+                    row = _latest_comparison.loc[name]
+                    values = [float(row[k]) for k in ("MAE_kW", "RMSE_kW", "Breach_Recall", "False_Alarm_Ratio")]
+                    if not np.isfinite(values).all():
+                        raise ValueError("Non-finite comparison metrics")
+                    return dict(mae=values[0], rmse=values[1], recall=f"{100*values[2]:.2f}%", far=f"{100*values[3]:.2f}%")
+                _comparison_metrics = dict(metrics_baseline=_latest_pair_metrics("Previous-day same-time"), metrics_xgb=_latest_pair_metrics("LSTM"))
+            except Exception:
+                _comparison_available = False
+                _comparison_scope = "Latest experiment metrics unavailable; original saved-model values are not substituted."
+        mae_improvement = (
+            100.0
+            * (_comparison_metrics["metrics_baseline"]["mae"] - _comparison_metrics["metrics_xgb"]["mae"])
+            / _comparison_metrics["metrics_baseline"]["mae"]
+            if _comparison_metrics["metrics_baseline"]["mae"] > 0
+            else 0.0
         )
-    )
-    fig_scat_full.add_trace(
-        go.Scatter(
-            x=[0, scatter_max],
-            y=[0, scatter_max],
-            mode="lines",
-            line=dict(color="#64748B", width=2, dash="dash"),
-            name="Ideal prediction (y = x)",
-            hoverinfo="skip",
+        rmse_improvement = (
+            100.0
+            * (_comparison_metrics["metrics_baseline"]["rmse"] - _comparison_metrics["metrics_xgb"]["rmse"])
+            / _comparison_metrics["metrics_baseline"]["rmse"]
+            if _comparison_metrics["metrics_baseline"]["rmse"] > 0
+            else 0.0
         )
-    )
-    fig_scat_full.update_layout(
-        xaxis_title="Actual Demand (kW)",
-        yaxis_title="LSTM Predicted Demand (kW)",
-        template="plotly_white",
-        height=520,
-        legend=dict(
-            orientation="h",
-            yanchor="bottom",
-            y=1.01,
-            xanchor="left",
-            x=0.0,
-        ),
-        margin=dict(l=25, r=25, t=55, b=45),
-        hovermode="closest",
-    )
-    fig_scat_full.update_xaxes(
-        range=[0, scatter_max],
-        autorange=False,
-        showgrid=True,
-        gridcolor="rgba(148,163,184,0.18)",
-        zeroline=True,
-        zerolinecolor="rgba(100,116,139,0.55)",
-    )
-    fig_scat_full.update_yaxes(
-        range=[0, scatter_max],
-        autorange=False,
-        showgrid=True,
-        gridcolor="rgba(148,163,184,0.18)",
-        zeroline=True,
-        zerolinecolor="rgba(100,116,139,0.55)",
-    )
-    fig_scat_full.update_layout(
-        paper_bgcolor="#F4F8FC", plot_bgcolor="#F4F8FC",
-        font=dict(color="#334155", size=12),
-    )
-    fig_scat_full.update_xaxes(gridcolor="rgba(148,163,184,0.18)")
-    fig_scat_full.update_yaxes(gridcolor="rgba(148,163,184,0.18)")
-    _optivolt_plotly_chart(fig_scat_full, use_container_width=True)
 
+        _perf_rows = [
+            ("Mean absolute error (MAE)", "mae", " kW", f"{mae_improvement:+.1f}% reduction" if mae_improvement >= 0 else f"{abs(mae_improvement):.1f}% increase"),
+            ("Root mean squared error (RMSE)", "rmse", " kW", f"{rmse_improvement:+.1f}% reduction" if rmse_improvement >= 0 else f"{abs(rmse_improvement):.1f}% increase"),
+            ("Breach recall (TPR)", "recall", "", "Higher is better"),
+            ("False alarm ratio", "far", "", "Lower is better"),
+        ]
+        _perf_table = "".join(
+            "<tr><th scope='row'>" + _perf_escape(label) + "</th><td>" + _perf_escape(str(_comparison_metrics['metrics_baseline'][key])+unit) + "</td><td><strong>" + _perf_escape(str(_comparison_metrics['metrics_xgb'][key])+unit) + "</strong></td><td>" + _perf_escape(change) + "</td></tr>"
+            for label,key,unit,change in _perf_rows
+        )
+        if not _comparison_available:
+            _perf_table = '<tr><td colspan="4">Latest experiment comparison unavailable.</td></tr>'
+        _perf_cards = "".join(
+            f'<div class="opv-mini"><span>{label}</span><strong>{_perf_pct(value)}</strong><div class="opv-track"><i style="width:{max(0,min(100,float(value))) if np.isfinite(value) else 0}%;background:{color}"></i></div></div>'
+            for label,value,color in [("Within ±1 kW",_within_1_pct,"#087f78"),("Within ±3 kW",_within_3_pct,"#087f78"),("Above 3 kW",_above_3_pct,"#b45309")]
+        )
+        _perf_conclusion = ("The saved LSTM reduces both MAE and RMSE compared with the previous-day baseline." if mae_improvement > 0 and rmse_improvement > 0 else "Review the error comparison: the saved LSTM does not improve both error metrics.")
+        if not _comparison_available:
+            _perf_conclusion = "Latest experiment comparison unavailable."
+        _comparison_recall = str(_comparison_metrics["metrics_xgb"]["recall"]) if _comparison_available else "N/A"
+        from streamlit.components.v1 import html as _validation_frame
+        _validation_frame(f"""
+        <html><head><meta charset="utf-8"></head><body style="margin:0;font-family:Arial,sans-serif">
+        <style>
+        .opv-validation {{background:#f7faff;border:1px solid #cddded;border-radius:14px;padding:18px;color:#172b46!important;font-size:15px;line-height:1.45}}
+        .opv-validation h3,.opv-validation h4 {{color:#17365d!important;margin:0 0 8px!important;padding:0!important}}
+        .opv-validation p {{color:#334155!important;margin:8px 0!important}}
+        .opv-mini-grid {{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin:10px 0}}
+        .opv-mini {{background:white;border:1px solid #d7e3ef;border-radius:10px;padding:12px;color:#334155!important}}
+        .opv-mini strong {{display:block;font-size:26px;color:#17365d!important;margin:4px 0}}
+        .opv-scope-tile {{background:#17365d;color:#d4e4f5;border-radius:10px;padding:12px;min-width:0;overflow-wrap:anywhere}}
+        .opv-scope-tile strong {{display:block;color:#fff;font-size:20px;margin-top:6px}}
+        .opv-track {{height:6px;background:#dce4ed;border-radius:8px;overflow:hidden}} .opv-track i {{display:block;height:100%}}
+        .opv-table-scroll {{overflow-x:auto;margin:10px 0}}
+        .opv-validation table {{width:100%;border-collapse:collapse;background:white;font-size:14px;margin:0!important}}
+        .opv-validation th,.opv-validation td {{padding:10px!important;border:1px solid #d7e3ef;color:#17365d!important;text-align:left}}
+        .opv-validation thead th {{background:#17365d;color:white!important}}
+        .opv-validation tbody td:nth-child(3) {{background:#e8f5f3}}
+        .opv-validation .opv-note {{border-left:4px solid #087f78;padding:8px 12px;background:#eaf3fa;margin-top:12px}}
+        @media(max-width:650px) {{.opv-mini-grid {{grid-template-columns:1fr}}}}
+        </style>
+        <section class="opv-validation">
+        <h3>Model Performance &amp; Validation Summary</h3>
+        <p>{_perf_escape(str(_performance_depot))} · {_perf_escape(_validation_scope)}</p>
+        <div class="opv-mini-grid">
+        <div class="opv-scope-tile">Validation approach<strong>Held-out testing</strong></div>
+        <div class="opv-scope-tile">Evaluation coverage<strong>{len(_diagnostic_actual):,} readings</strong></div>
+        <div class="opv-scope-tile">Grid capacity<strong>{float(st.session_state["grid_limit"]):,.1f} kW</strong></div>
+        </div>
+        <h4>Historical prediction error tolerance</h4>
+        <div class="opv-mini-grid">{_perf_cards}</div>
+        <p>The bands overlap: within ±1 kW is included in within ±3 kW. These are descriptive error bands, not operational acceptance thresholds or error-free prediction rates.</p>
+        <h4>{_perf_escape(_comparison_heading)}</h4>
+        <div class="opv-table-scroll"><table><thead><tr><th>Metric</th><th>Baseline</th><th>Saved LSTM</th><th>Comparison</th></tr></thead><tbody>{_perf_table}</tbody></table></div>
+        <p>{_perf_escape(_comparison_scope)}</p>
+        <div class="opv-note"><h4>Evaluation conclusion</h4><p>{_perf_conclusion} Recorded breach recall: {_perf_escape(_comparison_recall)}. Use for exploratory demand forecasting and capacity planning with supplementary risk checks. These results do not establish multi-step or hybrid forecast accuracy.</p></div>
+        </section>
+        </body></html>
+        """, height=890, scrolling=True)
 
-    # Percentage-based diagnostics use disjoint bins across the full held-out test period.
-    st.subheader("Absolute Prediction Error Distribution")
-    st.caption(
-        f"All bars represent prediction errors grouped by size, including 0–1 kW. "
-        f"**Within ±1 kW: {within_1_value} · Within ±3 kW: {within_3_value} · "
-        f"Above 3 kW: {above_3_value}.** "
-        "The ±3 kW share combines the first three bars; bars themselves are mutually exclusive."
-    )
-    _error_edges = [0.0, 1.0, 2.0, 3.0, 5.0, float("inf")]
-    _error_names = ["0–1 kW", ">1–2 kW", ">2–3 kW", ">3–5 kW", ">5 kW"]
-    _error_counts = [
-        int(np.sum((_accuracy_abs_errors >= _error_edges[i] if i == 0
-                    else _accuracy_abs_errors > _error_edges[i]) &
-                   (_accuracy_abs_errors <= _error_edges[i+1])))
-        for i in range(len(_error_names))
-    ]
-    _error_pcts = [100.0 * n / len(_accuracy_abs_errors) if len(_accuracy_abs_errors) else 0.0
-                   for n in _error_counts]
-    _error_dist_fig = go.Figure(go.Bar(
-        x=_error_names, y=_error_pcts,
-        marker_color=["#0F766E", "#0D9488", "#2DD4BF", "#F59E0B", "#DC2626"],
-        text=[f"{v:.1f}%" for v in _error_pcts], textposition="outside",
-        customdata=_error_counts,
-        hovertemplate="Absolute error: %{x}<br>Share: %{y:.1f}%<br>Predictions: %{customdata:,}<extra></extra>",
-    ))
-    _error_dist_fig.update_layout(
-        template="plotly_white", height=320, showlegend=False,
-        xaxis_title="Absolute Prediction Error Range",
-        yaxis_title="Share of Predictions (%)",
-        yaxis=dict(range=[0, max(10, min(110, max(_error_pcts, default=0) * 1.2))], ticksuffix="%"),
-        margin=dict(l=15, r=15, t=25, b=40),
-    )
-    _error_dist_fig.update_layout(
-        paper_bgcolor="#F4F8FC", plot_bgcolor="#F4F8FC",
-        font=dict(color="#334155", size=12),
-    )
-    _error_dist_fig.update_xaxes(gridcolor="rgba(148,163,184,0.18)")
-    _error_dist_fig.update_yaxes(gridcolor="rgba(148,163,184,0.18)")
-    _optivolt_plotly_chart(_error_dist_fig, use_container_width=True)
+        st.subheader(
+            "Held-Out Test Analysis"
+        )
 
-    st.subheader("Direction of LSTM Prediction Errors")
-    st.caption("Within ±1 kW is a separate category. Underprediction and overprediction show errors outside that band.")
-    _n_under = int(np.sum(_accuracy_errors > 1.0))
-    _n_within = int(np.sum(np.abs(_accuracy_errors) <= 1.0))
-    _n_over = int(np.sum(_accuracy_errors < -1.0))
-    _direction_counts = [_n_under, _n_within, _n_over]
-    _direction_pcts = [100.0 * n / len(_accuracy_errors) if len(_accuracy_errors) else 0.0
-                       for n in _direction_counts]
-    _direction_fig = go.Figure(go.Bar(
-        x=["Underpredicted >1 kW", "Within ±1 kW", "Overpredicted >1 kW"],
-        y=_direction_pcts,
-        marker_color=["#DC2626", "#0F766E", "#EA580C"],
-        text=[f"{v:.1f}%" for v in _direction_pcts], textposition="outside",
-        customdata=_direction_counts,
-        hovertemplate="%{x}<br>Share: %{y:.1f}%<br>Predictions: %{customdata:,}<extra></extra>",
-    ))
-    _direction_fig.update_layout(
-        template="plotly_white", height=310, showlegend=False,
-        xaxis_title=None, yaxis_title="Share of Predictions (%)",
-        yaxis=dict(range=[0, max(10, min(110, max(_direction_pcts, default=0) * 1.2))], ticksuffix="%"),
-        margin=dict(l=15, r=15, t=25, b=45),
-    )
-    _direction_fig.update_layout(
-        paper_bgcolor="#F4F8FC", plot_bgcolor="#F4F8FC",
-        font=dict(color="#334155", size=12),
-    )
-    _direction_fig.update_xaxes(gridcolor="rgba(148,163,184,0.18)")
-    _direction_fig.update_yaxes(gridcolor="rgba(148,163,184,0.18)")
-    _optivolt_plotly_chart(_direction_fig, use_container_width=True)
+        # Full held-out test metrics. The 7-day plots below are visual zooms only.
+        residuals = _diagnostic_actual.values - _diagnostic_pred
+        test_start_label = _diagnostic_actual.index.min().strftime("%d %b %Y")
+        test_end_label = _diagnostic_actual.index.max().strftime("%d %b %Y")
+        r2 = r2_score(_diagnostic_actual.values, _diagnostic_pred)
 
-    # ================================================================
-    # 7-DAY ZOOMED VIEW
-    # ================================================================
-    with st.expander("7-Day Detailed View — Demand Comparison", expanded=False):
-        st.markdown("### Detailed LSTM Prediction Performance")
+        zoom_days = 7
+        zoom_end = _diagnostic_actual.index.max()
+        zoom_start = zoom_end - pd.Timedelta(days=zoom_days)
+        zoom_mask = _diagnostic_actual.index >= zoom_start
+        y_test_zoom = _diagnostic_actual.loc[zoom_mask]
+        xgb_predictions_zoom = np.asarray(_diagnostic_pred)[zoom_mask]
+        residuals_zoom = residuals[zoom_mask]
+        zoom_start_label = y_test_zoom.index.min().strftime("%d %b %Y %H:%M")
+        zoom_end_label = y_test_zoom.index.max().strftime("%d %b %Y %H:%M")
+
+        st.caption("All performance scores and percentage charts use the complete held-out test set; the optional 7-day comparison is for visual inspection.")
+
+        # The dense full-period timeline is intentionally omitted. The scatter plot
+        # below evaluates all held-out observations, and the optional 7-day view
+        # preserves an interpretable demand-over-time comparison.
+
+        # Primary visual: actual versus predicted across all held-out observations
+        # One scatter view is retained to avoid redundant/less-informative zooming.
+        scatter_max_raw = float(max(_diagnostic_actual.max(), _diagnostic_pred.max()))
+        scatter_max = max(1.0, np.ceil(scatter_max_raw * 1.05))
+
+        st.subheader("LSTM Prediction Agreement — Full Held-Out Test Set")
         st.caption(
-            f"Displayed window: **{zoom_start_label} – {zoom_end_label}**. "
-            "This is a visual zoom only; all formal model metrics above still use the full held-out test period."
+            f"R² = **{r2:.3f}** | "
+            f"MAE = **{f'{_heldout_mae:.3f}' if _performance_depot == 'Bexleyheath' else model_meta['metrics_xgb']['mae']} kW** | "
+            f"RMSE = **{f'{_heldout_rmse:.3f}' if _performance_depot == 'Bexleyheath' else model_meta['metrics_xgb']['rmse']} kW**"
         )
 
-        fig_avp_zoom = go.Figure()
-        fig_avp_zoom.add_trace(
+        fig_scat_full = go.Figure()
+        fig_scat_full.add_trace(
             go.Scatter(
-                x=y_test_zoom.index,
-                y=y_test_zoom.values,
-                name="Actual Demand",
-                mode="lines",
-                line=dict(color="#0F172A", width=1.6),
-                hovertemplate="%{x|%d %b %Y %H:%M}<br>Actual: %{y:.2f} kW<extra></extra>",
+                x=_diagnostic_actual.values,
+                y=_diagnostic_pred,
+                mode="markers",
+                marker=dict(size=5, opacity=0.42, color="#1D4ED8"),
+                name="Held-out observations",
+                hovertemplate=(
+                    "Actual: %{x:.2f} kW"
+                    "<br>Predicted: %{y:.2f} kW"
+                    "<extra></extra>"
+                ),
             )
         )
-        fig_avp_zoom.add_trace(
+        fig_scat_full.add_trace(
             go.Scatter(
-                x=y_test_zoom.index,
-                y=xgb_predictions_zoom,
-                name="LSTM Prediction",
+                x=[0, scatter_max],
+                y=[0, scatter_max],
                 mode="lines",
-                line=dict(color="#10B981", width=1.4, dash="dash"),
-                hovertemplate="%{x|%d %b %Y %H:%M}<br>Predicted: %{y:.2f} kW<extra></extra>",
+                line=dict(color="#64748B", width=2, dash="dash"),
+                name="Ideal prediction (y = x)",
+                hoverinfo="skip",
             )
         )
-        fig_avp_zoom.update_layout(
-            title={
-                "text": "LSTM Prediction Accuracy — 7-Day Detailed View",
-                "x": 0.01,
-                "xanchor": "left",
-                "y": 0.97,
-                "yanchor": "top",
-            },
-            xaxis_title="Date",
-            yaxis_title="Demand (kW)",
+        fig_scat_full.update_layout(
+            xaxis_title="Actual Demand (kW)",
+            yaxis_title="LSTM Predicted Demand (kW)",
             template="plotly_white",
-            height=450,
-            hovermode="x unified",
-            legend=dict(orientation="h", y=1.04, x=0.01, xanchor="left"),
-            margin=dict(l=20, r=20, t=105, b=35),
+            height=520,
+            legend=dict(
+                orientation="h",
+                yanchor="bottom",
+                y=1.01,
+                xanchor="left",
+                x=0.0,
+            ),
+            margin=dict(l=25, r=25, t=55, b=45),
+            hovermode="closest",
         )
-        fig_avp_zoom.update_xaxes(
+        fig_scat_full.update_xaxes(
+            range=[0, scatter_max],
+            autorange=False,
             showgrid=True,
             gridcolor="rgba(148,163,184,0.18)",
+            zeroline=True,
+            zerolinecolor="rgba(100,116,139,0.55)",
         )
-        fig_avp_zoom.update_yaxes(
-            rangemode="tozero",
+        fig_scat_full.update_yaxes(
+            range=[0, scatter_max],
+            autorange=False,
             showgrid=True,
             gridcolor="rgba(148,163,184,0.18)",
+            zeroline=True,
+            zerolinecolor="rgba(100,116,139,0.55)",
         )
-        fig_avp_zoom.update_layout(
+        fig_scat_full.update_layout(
             paper_bgcolor="#F4F8FC", plot_bgcolor="#F4F8FC",
             font=dict(color="#334155", size=12),
         )
-        fig_avp_zoom.update_xaxes(gridcolor="rgba(148,163,184,0.18)")
-        fig_avp_zoom.update_yaxes(gridcolor="rgba(148,163,184,0.18)")
-        _optivolt_plotly_chart(fig_avp_zoom, use_container_width=True)
+        fig_scat_full.update_xaxes(gridcolor="rgba(148,163,184,0.18)")
+        fig_scat_full.update_yaxes(gridcolor="rgba(148,163,184,0.18)")
+        _optivolt_plotly_chart(fig_scat_full, use_container_width=True)
 
-    # Plot 4A: Residual distribution — full held-out range
-    mean_residual = float(np.mean(residuals))
-    median_residual = float(np.median(residuals))
 
-    st.subheader("Residual Distribution — Full Held-Out Test Set")
-    st.caption(
-        "Residual = Actual − Predicted | "
-        f"Mean residual = **{mean_residual:.2f} kW** | "
-        f"Median residual = **{median_residual:.2f} kW**"
-    )
-
-    fig_hist_full = go.Figure()
-    fig_hist_full.add_trace(
-        go.Histogram(
-            x=residuals,
-            nbinsx=60,
-            name="Residual count",
-            marker=dict(color="#4F66F2"),
-            hovertemplate="Residual bin: %{x:.2f} kW<br>Count: %{y}<extra></extra>",
-            showlegend=False,
-        )
-    )
-
-    # Keep visible vertical reference lines.
-    fig_hist_full.add_vline(
-        x=0,
-        line=dict(color="#111827", dash="dash", width=1.6),
-    )
-    fig_hist_full.add_vline(
-        x=mean_residual,
-        line=dict(color="#2563EB", dash="dot", width=1.5),
-    )
-    fig_hist_full.add_vline(
-        x=median_residual,
-        line=dict(color="#059669", dash="dot", width=1.5),
-    )
-
-    # Dummy line traces provide clear legend entries for the reference lines.
-    fig_hist_full.add_trace(
-        go.Scatter(
-            x=[None],
-            y=[None],
-            mode="lines",
-            line=dict(color="#111827", dash="dash", width=1.6),
-            name="Zero error",
-            hoverinfo="skip",
-        )
-    )
-    fig_hist_full.add_trace(
-        go.Scatter(
-            x=[None],
-            y=[None],
-            mode="lines",
-            line=dict(color="#2563EB", dash="dot", width=1.5),
-            name=f"Mean residual = {mean_residual:.2f} kW",
-            hoverinfo="skip",
-        )
-    )
-    fig_hist_full.add_trace(
-        go.Scatter(
-            x=[None],
-            y=[None],
-            mode="lines",
-            line=dict(color="#059669", dash="dot", width=1.5),
-            name=f"Median residual = {median_residual:.2f} kW",
-            hoverinfo="skip",
-        )
-    )
-
-    fig_hist_full.update_layout(
-        xaxis_title="Residual (Actual - Predicted) kW",
-        yaxis_title="Count",
-        template="plotly_white",
-        height=410,
-        bargap=0.04,
-        legend=dict(
-            orientation="h",
-            yanchor="bottom",
-            y=1.01,
-            xanchor="left",
-            x=0.0,
-        ),
-        margin=dict(l=25, r=25, t=65, b=45),
-    )
-    fig_hist_full.update_xaxes(
-        showgrid=True,
-        gridcolor="rgba(148,163,184,0.18)",
-    )
-    fig_hist_full.update_yaxes(
-        showgrid=True,
-        gridcolor="rgba(148,163,184,0.18)",
-        rangemode="tozero",
-    )
-    fig_hist_full.update_layout(
-        paper_bgcolor="#F4F8FC", plot_bgcolor="#F4F8FC",
-        font=dict(color="#334155", size=12),
-    )
-    fig_hist_full.update_xaxes(gridcolor="rgba(148,163,184,0.18)")
-    fig_hist_full.update_yaxes(gridcolor="rgba(148,163,184,0.18)")
-    _optivolt_plotly_chart(fig_hist_full, use_container_width=True)
-
-    # Plot 4B: Residual distribution — zoomed central view
-    zoom_limit = float(np.percentile(np.abs(residuals), 95))
-    zoom_limit = max(1.0, min(5.0, zoom_limit))
-
-    zoomed_residuals = residuals[
-        (residuals >= -zoom_limit) & (residuals <= zoom_limit)
-    ]
-    central_share = 100.0 * len(zoomed_residuals) / len(residuals)
-
-    with st.expander("Central Residual Distribution — Optional Zoom", expanded=False):
-        st.subheader("Residual Distribution — Zoomed Central View")
+        # Percentage-based diagnostics use disjoint bins across the full held-out test period.
+        st.subheader("Absolute Prediction Error Distribution")
         st.caption(
-            f"Central range: **−{zoom_limit:.2f} to +{zoom_limit:.2f} kW** | "
-            f"Contains **{central_share:.1f}%** of held-out residuals | "
-            "Full distribution shown above."
+            f"All bars represent prediction errors grouped by size, including 0–1 kW. "
+            f"**Within ±1 kW: {within_1_value} · Within ±3 kW: {within_3_value} · "
+            f"Above 3 kW: {above_3_value}.** "
+            "The ±3 kW share combines the first three bars; bars themselves are mutually exclusive."
+        )
+        _error_edges = [0.0, 1.0, 2.0, 3.0, 5.0, float("inf")]
+        _error_names = ["0–1 kW", ">1–2 kW", ">2–3 kW", ">3–5 kW", ">5 kW"]
+        _error_counts = [
+            int(np.sum((_accuracy_abs_errors >= _error_edges[i] if i == 0
+                        else _accuracy_abs_errors > _error_edges[i]) &
+                       (_accuracy_abs_errors <= _error_edges[i+1])))
+            for i in range(len(_error_names))
+        ]
+        _error_pcts = [100.0 * n / len(_accuracy_abs_errors) if len(_accuracy_abs_errors) else 0.0
+                       for n in _error_counts]
+        _error_dist_fig = go.Figure(go.Bar(
+            x=_error_names, y=_error_pcts,
+            marker_color=["#0F766E", "#0D9488", "#2DD4BF", "#F59E0B", "#DC2626"],
+            text=[f"{v:.1f}%" for v in _error_pcts], textposition="outside",
+            customdata=_error_counts,
+            hovertemplate="Absolute error: %{x}<br>Share: %{y:.1f}%<br>Predictions: %{customdata:,}<extra></extra>",
+        ))
+        _error_dist_fig.update_layout(
+            template="plotly_white", height=320, showlegend=False,
+            xaxis_title="Absolute Prediction Error Range",
+            yaxis_title="Share of Predictions (%)",
+            yaxis=dict(range=[0, max(10, min(110, max(_error_pcts, default=0) * 1.2))], ticksuffix="%"),
+            margin=dict(l=15, r=15, t=25, b=40),
+        )
+        _error_dist_fig.update_layout(
+            paper_bgcolor="#F4F8FC", plot_bgcolor="#F4F8FC",
+            font=dict(color="#334155", size=12),
+        )
+        _error_dist_fig.update_xaxes(gridcolor="rgba(148,163,184,0.18)")
+        _error_dist_fig.update_yaxes(gridcolor="rgba(148,163,184,0.18)")
+        _optivolt_plotly_chart(_error_dist_fig, use_container_width=True)
+
+        st.subheader("Direction of LSTM Prediction Errors")
+        st.caption("Within ±1 kW is a separate category. Underprediction and overprediction show errors outside that band.")
+        _n_under = int(np.sum(_accuracy_errors > 1.0))
+        _n_within = int(np.sum(np.abs(_accuracy_errors) <= 1.0))
+        _n_over = int(np.sum(_accuracy_errors < -1.0))
+        _direction_counts = [_n_under, _n_within, _n_over]
+        _direction_pcts = [100.0 * n / len(_accuracy_errors) if len(_accuracy_errors) else 0.0
+                           for n in _direction_counts]
+        _direction_fig = go.Figure(go.Bar(
+            x=["Underpredicted >1 kW", "Within ±1 kW", "Overpredicted >1 kW"],
+            y=_direction_pcts,
+            marker_color=["#DC2626", "#0F766E", "#EA580C"],
+            text=[f"{v:.1f}%" for v in _direction_pcts], textposition="outside",
+            customdata=_direction_counts,
+            hovertemplate="%{x}<br>Share: %{y:.1f}%<br>Predictions: %{customdata:,}<extra></extra>",
+        ))
+        _direction_fig.update_layout(
+            template="plotly_white", height=310, showlegend=False,
+            xaxis_title=None, yaxis_title="Share of Predictions (%)",
+            yaxis=dict(range=[0, max(10, min(110, max(_direction_pcts, default=0) * 1.2))], ticksuffix="%"),
+            margin=dict(l=15, r=15, t=25, b=45),
+        )
+        _direction_fig.update_layout(
+            paper_bgcolor="#F4F8FC", plot_bgcolor="#F4F8FC",
+            font=dict(color="#334155", size=12),
+        )
+        _direction_fig.update_xaxes(gridcolor="rgba(148,163,184,0.18)")
+        _direction_fig.update_yaxes(gridcolor="rgba(148,163,184,0.18)")
+        _optivolt_plotly_chart(_direction_fig, use_container_width=True)
+
+        # ================================================================
+        # 7-DAY ZOOMED VIEW
+        # ================================================================
+        with st.expander("7-Day Detailed View — Demand Comparison", expanded=False):
+            st.markdown("### Detailed LSTM Prediction Performance")
+            st.caption(
+                f"Displayed window: **{zoom_start_label} – {zoom_end_label}**. "
+                "This is a visual zoom only; all formal model metrics above still use the full held-out test period."
+            )
+
+            fig_avp_zoom = go.Figure()
+            fig_avp_zoom.add_trace(
+                go.Scatter(
+                    x=y_test_zoom.index,
+                    y=y_test_zoom.values,
+                    name="Actual Demand",
+                    mode="lines",
+                    line=dict(color="#0F172A", width=1.6),
+                    hovertemplate="%{x|%d %b %Y %H:%M}<br>Actual: %{y:.2f} kW<extra></extra>",
+                )
+            )
+            fig_avp_zoom.add_trace(
+                go.Scatter(
+                    x=y_test_zoom.index,
+                    y=xgb_predictions_zoom,
+                    name="LSTM Prediction",
+                    mode="lines",
+                    line=dict(color="#10B981", width=1.4, dash="dash"),
+                    hovertemplate="%{x|%d %b %Y %H:%M}<br>Predicted: %{y:.2f} kW<extra></extra>",
+                )
+            )
+            fig_avp_zoom.update_layout(
+                title={
+                    "text": "LSTM Prediction Accuracy — 7-Day Detailed View",
+                    "x": 0.01,
+                    "xanchor": "left",
+                    "y": 0.97,
+                    "yanchor": "top",
+                },
+                xaxis_title="Date",
+                yaxis_title="Demand (kW)",
+                template="plotly_white",
+                height=450,
+                hovermode="x unified",
+                legend=dict(orientation="h", y=1.04, x=0.01, xanchor="left"),
+                margin=dict(l=20, r=20, t=105, b=35),
+            )
+            fig_avp_zoom.update_xaxes(
+                showgrid=True,
+                gridcolor="rgba(148,163,184,0.18)",
+            )
+            fig_avp_zoom.update_yaxes(
+                rangemode="tozero",
+                showgrid=True,
+                gridcolor="rgba(148,163,184,0.18)",
+            )
+            fig_avp_zoom.update_layout(
+                paper_bgcolor="#F4F8FC", plot_bgcolor="#F4F8FC",
+                font=dict(color="#334155", size=12),
+            )
+            fig_avp_zoom.update_xaxes(gridcolor="rgba(148,163,184,0.18)")
+            fig_avp_zoom.update_yaxes(gridcolor="rgba(148,163,184,0.18)")
+            _optivolt_plotly_chart(fig_avp_zoom, use_container_width=True)
+
+        # Plot 4A: Residual distribution — full held-out range
+        mean_residual = float(np.mean(residuals))
+        median_residual = float(np.median(residuals))
+
+        st.subheader("Residual Distribution — Full Held-Out Test Set")
+        st.caption(
+            "Residual = Actual − Predicted | "
+            f"Mean residual = **{mean_residual:.2f} kW** | "
+            f"Median residual = **{median_residual:.2f} kW**"
         )
 
-        fig_hist_zoom = go.Figure()
-        fig_hist_zoom.add_trace(
+        fig_hist_full = go.Figure()
+        fig_hist_full.add_trace(
             go.Histogram(
-                x=zoomed_residuals,
-                nbinsx=40,
-                xbins=dict(
-                    start=-zoom_limit,
-                    end=zoom_limit,
-                    size=(2 * zoom_limit) / 40,
-                ),
+                x=residuals,
+                nbinsx=60,
                 name="Residual count",
                 marker=dict(color="#4F66F2"),
                 hovertemplate="Residual bin: %{x:.2f} kW<br>Count: %{y}<extra></extra>",
@@ -8746,20 +8663,22 @@ elif nav_selection == "⚙️ Model Performance":
             )
         )
 
-        fig_hist_zoom.add_vline(
+        # Keep visible vertical reference lines.
+        fig_hist_full.add_vline(
             x=0,
             line=dict(color="#111827", dash="dash", width=1.6),
         )
-        fig_hist_zoom.add_vline(
+        fig_hist_full.add_vline(
             x=mean_residual,
             line=dict(color="#2563EB", dash="dot", width=1.5),
         )
-        fig_hist_zoom.add_vline(
+        fig_hist_full.add_vline(
             x=median_residual,
             line=dict(color="#059669", dash="dot", width=1.5),
         )
 
-        fig_hist_zoom.add_trace(
+        # Dummy line traces provide clear legend entries for the reference lines.
+        fig_hist_full.add_trace(
             go.Scatter(
                 x=[None],
                 y=[None],
@@ -8769,7 +8688,7 @@ elif nav_selection == "⚙️ Model Performance":
                 hoverinfo="skip",
             )
         )
-        fig_hist_zoom.add_trace(
+        fig_hist_full.add_trace(
             go.Scatter(
                 x=[None],
                 y=[None],
@@ -8779,7 +8698,7 @@ elif nav_selection == "⚙️ Model Performance":
                 hoverinfo="skip",
             )
         )
-        fig_hist_zoom.add_trace(
+        fig_hist_full.add_trace(
             go.Scatter(
                 x=[None],
                 y=[None],
@@ -8790,7 +8709,7 @@ elif nav_selection == "⚙️ Model Performance":
             )
         )
 
-        fig_hist_zoom.update_layout(
+        fig_hist_full.update_layout(
             xaxis_title="Residual (Actual - Predicted) kW",
             yaxis_title="Count",
             template="plotly_white",
@@ -8805,24 +8724,134 @@ elif nav_selection == "⚙️ Model Performance":
             ),
             margin=dict(l=25, r=25, t=65, b=45),
         )
-        fig_hist_zoom.update_xaxes(
-            range=[-zoom_limit, zoom_limit],
-            autorange=False,
+        fig_hist_full.update_xaxes(
             showgrid=True,
             gridcolor="rgba(148,163,184,0.18)",
         )
-        fig_hist_zoom.update_yaxes(
+        fig_hist_full.update_yaxes(
             showgrid=True,
             gridcolor="rgba(148,163,184,0.18)",
             rangemode="tozero",
         )
-        fig_hist_zoom.update_layout(
+        fig_hist_full.update_layout(
             paper_bgcolor="#F4F8FC", plot_bgcolor="#F4F8FC",
             font=dict(color="#334155", size=12),
         )
-        fig_hist_zoom.update_xaxes(gridcolor="rgba(148,163,184,0.18)")
-        fig_hist_zoom.update_yaxes(gridcolor="rgba(148,163,184,0.18)")
-        _optivolt_plotly_chart(fig_hist_zoom, use_container_width=True)
+        fig_hist_full.update_xaxes(gridcolor="rgba(148,163,184,0.18)")
+        fig_hist_full.update_yaxes(gridcolor="rgba(148,163,184,0.18)")
+        _optivolt_plotly_chart(fig_hist_full, use_container_width=True)
+
+        # Plot 4B: Residual distribution — zoomed central view
+        zoom_limit = float(np.percentile(np.abs(residuals), 95))
+        zoom_limit = max(1.0, min(5.0, zoom_limit))
+
+        zoomed_residuals = residuals[
+            (residuals >= -zoom_limit) & (residuals <= zoom_limit)
+        ]
+        central_share = 100.0 * len(zoomed_residuals) / len(residuals)
+
+        with st.expander("Central Residual Distribution — Optional Zoom", expanded=False):
+            st.subheader("Residual Distribution — Zoomed Central View")
+            st.caption(
+                f"Central range: **−{zoom_limit:.2f} to +{zoom_limit:.2f} kW** | "
+                f"Contains **{central_share:.1f}%** of held-out residuals | "
+                "Full distribution shown above."
+            )
+
+            fig_hist_zoom = go.Figure()
+            fig_hist_zoom.add_trace(
+                go.Histogram(
+                    x=zoomed_residuals,
+                    nbinsx=40,
+                    xbins=dict(
+                        start=-zoom_limit,
+                        end=zoom_limit,
+                        size=(2 * zoom_limit) / 40,
+                    ),
+                    name="Residual count",
+                    marker=dict(color="#4F66F2"),
+                    hovertemplate="Residual bin: %{x:.2f} kW<br>Count: %{y}<extra></extra>",
+                    showlegend=False,
+                )
+            )
+
+            fig_hist_zoom.add_vline(
+                x=0,
+                line=dict(color="#111827", dash="dash", width=1.6),
+            )
+            fig_hist_zoom.add_vline(
+                x=mean_residual,
+                line=dict(color="#2563EB", dash="dot", width=1.5),
+            )
+            fig_hist_zoom.add_vline(
+                x=median_residual,
+                line=dict(color="#059669", dash="dot", width=1.5),
+            )
+
+            fig_hist_zoom.add_trace(
+                go.Scatter(
+                    x=[None],
+                    y=[None],
+                    mode="lines",
+                    line=dict(color="#111827", dash="dash", width=1.6),
+                    name="Zero error",
+                    hoverinfo="skip",
+                )
+            )
+            fig_hist_zoom.add_trace(
+                go.Scatter(
+                    x=[None],
+                    y=[None],
+                    mode="lines",
+                    line=dict(color="#2563EB", dash="dot", width=1.5),
+                    name=f"Mean residual = {mean_residual:.2f} kW",
+                    hoverinfo="skip",
+                )
+            )
+            fig_hist_zoom.add_trace(
+                go.Scatter(
+                    x=[None],
+                    y=[None],
+                    mode="lines",
+                    line=dict(color="#059669", dash="dot", width=1.5),
+                    name=f"Median residual = {median_residual:.2f} kW",
+                    hoverinfo="skip",
+                )
+            )
+
+            fig_hist_zoom.update_layout(
+                xaxis_title="Residual (Actual - Predicted) kW",
+                yaxis_title="Count",
+                template="plotly_white",
+                height=410,
+                bargap=0.04,
+                legend=dict(
+                    orientation="h",
+                    yanchor="bottom",
+                    y=1.01,
+                    xanchor="left",
+                    x=0.0,
+                ),
+                margin=dict(l=25, r=25, t=65, b=45),
+            )
+            fig_hist_zoom.update_xaxes(
+                range=[-zoom_limit, zoom_limit],
+                autorange=False,
+                showgrid=True,
+                gridcolor="rgba(148,163,184,0.18)",
+            )
+            fig_hist_zoom.update_yaxes(
+                showgrid=True,
+                gridcolor="rgba(148,163,184,0.18)",
+                rangemode="tozero",
+            )
+            fig_hist_zoom.update_layout(
+                paper_bgcolor="#F4F8FC", plot_bgcolor="#F4F8FC",
+                font=dict(color="#334155", size=12),
+            )
+            fig_hist_zoom.update_xaxes(gridcolor="rgba(148,163,184,0.18)")
+            fig_hist_zoom.update_yaxes(gridcolor="rgba(148,163,184,0.18)")
+            _optivolt_plotly_chart(fig_hist_zoom, use_container_width=True)
 
     # New experiments are optional and never displace the original historical evidence.
     with st.expander("Optional research experiments (separate from saved-model evaluation)", expanded=False):
