@@ -1372,43 +1372,37 @@ def render_fast_forecast(name):
         if st.session_state.get(horizon_key) == 720:
             st.session_state[purpose_key] = 'Forecast after latest observations'
         st.session_state[forecast_run_key] = False
+        st.session_state.pop(f'{forecast_run_key}_result', None)
 
     def _on_purpose_change():
         st.session_state[forecast_run_key] = False
+        st.session_state.pop(f'{forecast_run_key}_result', None)
 
     with st.container(border=True):
-        mode = st.radio(
-            'Forecast purpose',
-            ['Future demand prediction', 'Forecast after latest observations'],
-            key=purpose_key,
-            horizontal=True,
-            on_change=_on_purpose_change,
-            help='A future-date forecast uses historical demand as its input pattern, not measurements from the chosen future date.',
-        )
-        a, b = st.columns(2)
-        with a:
-            hours = st.selectbox('Forecast horizon', [2, 4, 6, 12, 24, 48, 72, 168, 336, 720],
-                                 index=4, format_func=lambda h: f'{h // 24} days' if h >= 168 else f'{h} hours',
-                                 key=horizon_key, on_change=_on_horizon_change)
-        with b:
-            capacity = st.number_input('Grid capacity (kW)', min_value=.1,
-                                       value=float(v.get('capacity_kw', BUILTIN.get(name, 17.))),
-                                       step=1., key=f'fast_grid_{_slug(name)}')
-
         import long_term_lstm
         long_term_ready = long_term_lstm.model_available(name)
-        # Select the real inference path; do not imply that a future-date
-        # scenario is handled by the direct 30-day model.
+        short_ready = all(p.is_file() for p in active_paths(name))
+        choices = ['Automatic selection', 'LSTM 1 / hybrid', 'LSTM 2 — Long-term forecast']
+        model_key = f'forecast_model_choice_{_slug(name)}'
+        selected_model = st.selectbox('Forecasting model', choices, key=model_key,
+            index=2 if long_term_ready and not short_ready else 0,
+            on_change=_on_purpose_change)
+        direct = selected_model == choices[2] or (selected_model == choices[0] and long_term_ready and not short_ready)
+        if direct:
+            hours = 720
+            mode = 'Forecast after latest observations'
+            st.caption('LSTM 2: 30 days, starting immediately after the latest observed reading.')
+        else:
+            mode = st.radio('Forecast purpose', ['Future demand prediction', 'Forecast after latest observations'], key=purpose_key, horizontal=True, on_change=_on_purpose_change)
+            hours = st.selectbox('Forecast horizon', [2, 4, 6, 12, 24, 48, 72, 168, 336, 720], index=4, format_func=lambda h: f'{h // 24} days' if h >= 168 else f'{h} hours', key=horizon_key, on_change=_on_horizon_change)
+        capacity = st.number_input('Grid capacity (kW)', min_value=.1, value=float(v.get('capacity_kw', BUILTIN.get(name, 17.))), step=1., key=f'fast_grid_{_slug(name)}')
         scenario_selected = mode.startswith('Future demand prediction')
-        if hours == 720 and long_term_ready and not scenario_selected:
+        if direct or (selected_model == choices[0] and hours == 720 and long_term_ready and not scenario_selected):
             method = 'Dedicated 30-day LSTM (trained)'
             model_title = 'LSTM 2 — Long-term forecast'
-        elif hours > 72:
-            method = 'Existing LSTM + historical profile'
-            model_title = 'Hybrid Demand Forecast'
         else:
             method = 'Existing LSTM + historical profile'
-            model_title = 'LSTM 1 — Short-term forecast'
+            model_title = 'Hybrid Demand Forecast' if hours > 72 else 'LSTM 1 — Short-term forecast'
 
         if method.startswith('Dedicated'):
             explanation = 'The saved LSTM 2 generates a direct 30-day forecast from the latest observed demand.'
@@ -1418,7 +1412,7 @@ def render_fast_forecast(name):
             explanation = 'LSTM 1 uses historical-pattern input for the selected future start date.'
         else:
             explanation = 'LSTM 1 generates a short-term recursive forecast from the latest observed demand.'
-        if hours == 720 and not long_term_ready:
+        if hours == 720 and not long_term_ready and not direct:
             explanation += ' LSTM 2 is unavailable for this depot; the hybrid method is used instead.'
         elif hours == 720 and scenario_selected:
             explanation += ' To use LSTM 2, select Forecast from latest recorded demand.'
@@ -1431,7 +1425,7 @@ def render_fast_forecast(name):
             '.label{color:#8ce2d8;font-size:13px;font-weight:bold;margin:5px 0}'
             'p{margin:0;color:#d3e2f4}</style></head><body><div class="method">'
             '<strong>Selected method: ' + html.escape(model_title) + '</strong>'
-            '<div class="label">Automatic model selection</div><p>'
+            '<div class="label">Forecasting method</div><p>'
             + html.escape(explanation) + '</p></div></body></html>',
             height=150, scrolling=True,
         )
@@ -1499,12 +1493,12 @@ def render_fast_forecast(name):
         st.info('Forecast unavailable: ' + ' '.join(missing))
     result_key = f'{key}_result'
     settings_signature = (
-        name, int(hours), bool(scenario), str(future_date),
+        name, method, int(hours), bool(scenario), str(future_date),
         int(growth_pct) if scenario else None,
         float(capacity), model_revision(name), dataset_revision(name), long_term_lstm.artifact_revision(name),
     )
     with st.container(border=True):
-        st.caption('Run the selected forecast using the configured depot and saved model.')
+        st.caption(f'Generate a new {int(hours)}-hour forecast ({int(hours)*4:,} quarter-hour readings) using the selected depot and saved model.')
         clicked = st.button('Generate forecast', type='primary', use_container_width=True,
                             key=f'generate_{_slug(name)}', disabled=bool(missing))
     if missing:
@@ -1528,6 +1522,10 @@ def render_fast_forecast(name):
                 remaining = 1.5 - (time.perf_counter() - started)
                 if remaining > 0:
                     time.sleep(remaining)
+            expected = int(hours) * 4
+            idx = pd.DatetimeIndex(pd.to_datetime(pred.index))
+            if len(pred) != expected or not idx.equals(pd.date_range(idx[0], periods=expected, freq='15min')) or not np.isfinite(np.asarray(pred, dtype=float)).all():
+                raise ValueError(f'Expected {expected} consecutive 15-minute predictions for {hours} hours; received {len(pred)}. No forecast saved.')
             st.session_state[result_key] = (settings_signature, hist, pred)
         except Exception as exc:
             st.session_state.pop(result_key, None)
@@ -1536,8 +1534,15 @@ def render_fast_forecast(name):
 
     saved = st.session_state.get(result_key)
     if saved is None or saved[0] != settings_signature:
+        st.session_state.pop(result_key, None)
+        st.info(f'Generate forecast to calculate results for the selected {int(hours)}-hour window. Previously saved forecasts are not displayed here.')
         return
     _, hist, pred = saved
+    if len(pred) != int(hours)*4:
+        st.session_state.pop(result_key, None)
+        st.error('Saved result does not match the selected horizon. Generate forecast again.')
+        return
+    st.caption(f'Calculated forecast: {int(hours)} hours · {len(pred):,} readings · {pred.index[0]:%d %b %Y %H:%M} to {(pred.index[-1]+pd.Timedelta(minutes=15)):%d %b %Y %H:%M} (end exclusive).')
     if scenario:
         seed = hist
     try:
@@ -1656,6 +1661,38 @@ def render_fast_forecast(name):
         )
         st.plotly_chart(fig, use_container_width=True)
         st.caption('Original 15-minute model predictions, joined by straight lines. No artificial demand spikes or smoothing added.')
+        # Peak utilisation of the exact forecast shown above (no scenario uplift).
+        st.markdown('#### Grid Capacity Utilisation')
+        if np.isfinite(peak) and np.isfinite(capacity) and capacity > 0:
+            _util = 100.0 * peak / capacity
+            _warning_pct = 80.0  # Same warning threshold as the forecast chart above.
+            _axis_max = max(125.0, _util * 1.15)
+            _util_fig = go.Figure()
+            for _lo, _hi, _fill in [(0, _warning_pct, 'rgba(15,159,143,0.08)'),
+                                    (_warning_pct, 100, 'rgba(245,158,11,0.13)'),
+                                    (100, _axis_max, 'rgba(220,38,38,0.08)')]:
+                _util_fig.add_vrect(x0=_lo, x1=_hi, fillcolor=_fill, line_width=0, layer='below')
+            _util_fig.add_trace(go.Bar(x=[_util], y=['Predicted peak demand'], orientation='h',
+                marker_color='#2563EB', width=0.38, text=[f'{peak:.2f} kW · {_util:.1f}%'],
+                textposition='outside', textfont=dict(color='#17365D', size=15), cliponaxis=False,
+                customdata=[[peak]], hovertemplate='Predicted peak: %{customdata[0]:.2f} kW<br>Capacity used: %{x:.1f}%<extra></extra>', showlegend=False))
+            _util_fig.add_vline(x=_warning_pct, line_dash='dash', line_color='#D97706', line_width=2,
+                annotation_text='Warning (80%)', annotation_position='top left')
+            _util_fig.add_vline(x=100, line_dash='dash', line_color='#DC2626', line_width=2,
+                annotation_text='Grid capacity (100%)', annotation_position='top right')
+            _util_fig.update_layout(template='plotly_white', height=255,
+                paper_bgcolor='#F4F8FC', plot_bgcolor='#F4F8FC', font=dict(color='#17365D', size=14),
+                margin=dict(l=20, r=125, t=50, b=55),
+                xaxis=dict(title='Grid capacity used (%)', range=[0, _axis_max], ticksuffix='%', zeroline=False, gridcolor='#E2E8F0'),
+                yaxis=dict(showgrid=False, automargin=True))
+            st.plotly_chart(_util_fig, use_container_width=True, key=f'prediction_utilisation_{_slug(name)}')
+            _headroom = capacity - peak
+            st.caption(f'Predicted peak uses {_util:.1f}% of the {capacity:.2f} kW grid capacity. ' +
+                       (f'Predicted capacity shortfall: {-_headroom:.2f} kW.' if _headroom < 0 else f'Remaining peak headroom: {_headroom:.2f} kW.') +
+                       ' This is peak utilisation, not average utilisation or measured demand.')
+        else:
+            st.info('Grid capacity utilisation is unavailable for this forecast.')
+
         with st.expander('Compare with recent observed demand'):
             _recent = _regular(observations(name)).tail(96*7)
             if len(_recent):
