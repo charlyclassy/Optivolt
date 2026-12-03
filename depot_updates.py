@@ -159,6 +159,9 @@ def active_paths(name):
         folder=depot_dir(name)/'versions'/v
         m,s=folder/'model.keras',folder/'scalers.npz'
         if m.is_file() and s.is_file(): return m,s
+        return m,s  # Never silently substitute another version.
+    if name not in BUILTIN:
+        return depot_dir(name)/'not_activated'/'model.keras', depot_dir(name)/'not_activated'/'scalers.npz'
     return original_artifacts(name)
 
 def data_path(name):
@@ -503,7 +506,7 @@ def train_candidate(name,merged,capacity,epochs,progress,batch_size=128,learning
 def activate(name,version):
     if version!='original':
         p=depot_dir(name)/'versions'/version
-        if not (p/'model.keras').exists() or not (p/'scalers.npz').exists():raise ValueError('Candidate files not found')
+        if version not in available_versions(name): raise ValueError('Candidate files not found or depot ownership could not be verified.')
     elif name not in BUILTIN:raise ValueError('A new depot has no bundled original model.')
     d=registry();record=d.get(name,{})
     record['active']=version;record['activated_at']=_utc();d[name]=record
@@ -512,7 +515,14 @@ def activate(name,version):
 def available_versions(name):
     result=['original'] if name in BUILTIN else []
     folder=depot_dir(name)/'versions'
-    if folder.exists(): result += sorted((p.name for p in folder.iterdir() if p.is_dir() and (p/'model.keras').exists()),reverse=True)
+    if folder.exists():
+        for p in sorted(folder.iterdir(), reverse=True):
+            if not p.is_dir() or not (p/'model.keras').is_file() or not (p/'scalers.npz').is_file(): continue
+            try:
+                meta=json.loads((p/'metadata.json').read_text(encoding='utf-8'))
+                if meta.get('depot') == name and meta.get('version') == p.name: result.append(p.name)
+            except (OSError, ValueError):
+                continue
     return result
 
 def version_export(name,version):
@@ -611,7 +621,7 @@ def render_setup(selected=None):
     with tab_data:
         st.markdown('### Upload, validate and train')
         st.caption('Upload 15-minute demand data, inspect validation results, evaluate a saved model or explicitly train a new candidate. Training progress appears here; uploading alone never retrains the model.')
-        render_upload(embedded=True)
+        render_upload(embedded=True, selected=selected)
     with tab_config:
         _render_capacity_setup(selected)
 
@@ -641,7 +651,7 @@ def _render_capacity_setup(selected=None):
             st.session_state['warn_threshold']=warning
             st.success(f'Saved grid capacity for {name} in this deployment.')
 
-def render_upload(default_mode=None, embedded=False):
+def render_upload(default_mode=None, embedded=False, selected=None):
     if not embedded:
         st.title('Upload & Update Depot Data')
     if not embedded:
@@ -864,13 +874,19 @@ def render_upload(default_mode=None, embedded=False):
             if not names:
                 st.info('No depots available. Add a new depot or restore an archived one.')
                 return
+            preferred = selected if selected in names else st.session_state.get('optivolt_portfolio_selection')
+            if preferred in names and st.session_state.get('_ov_upload_sidebar_seen') != preferred:
+                st.session_state['update_existing_name'] = preferred
+            st.session_state['_ov_upload_sidebar_seen'] = preferred
+            if st.session_state.get('update_existing_name') not in names:
+                st.session_state['update_existing_name'] = preferred if preferred in names else names[0]
             name=st.selectbox('Existing depot',names,key='update_existing_name')
         else:
             name=st.text_input('New depot name',key='new_depot_name').strip()
             if name in names: st.warning('This depot exists. Choose Update existing depot.')
         if not name:return
         info=registry().get(name,{})
-        capacity=st.number_input('Grid capacity (kW)',min_value=.1,value=float(info.get('capacity_kw',BUILTIN.get(name,17.))),step=1.)
+        capacity=st.number_input('Grid capacity (kW)',min_value=.1,value=float(info.get('capacity_kw',BUILTIN.get(name,17.))),step=1.,key=f'update_capacity_{_slug(name)}')
     with st.container(key="ov_depot_card_upload"):
         st.markdown('#### Step 2 — Upload and validate observations')
         file=st.file_uploader('Upload 15-minute demand observations (CSV or Excel)',type=['csv','xlsx'],key='model_update_file')
@@ -1054,14 +1070,21 @@ def render_upload(default_mode=None, embedded=False):
     with st.container(key="ov_depot_card_models"):
         st.markdown('#### Model version control')
         versions=available_versions(name)
-        active=info.get('active','original')
-        st.write(f'Active model: **{_version_label(active)}**')
+        active=registry().get(name,{}).get('active','original')
+        active_ok=active in versions and all(p.is_file() for p in active_paths(name))
+        active_label=_version_label(active) if active_ok else 'Not activated / files unavailable'
+        st.markdown(f'**Selected depot: {name}**')
+        st.write(f'Active model: **{active_label}**')
+        if not active_ok and versions:
+            st.warning('A saved model is available. Select and activate it to enable forecasting and planning.')
         if versions:
-            choice=st.selectbox('Choose model version',versions,format_func=_version_label,key=f'activate_version_{_slug(name)}')
-            if st.button('Activate selected version',disabled=choice==active):
-                activate(name,choice)
-                st.success(f'Activated {choice}. Previous models remain saved.')
-                st.rerun()
+            choice=st.selectbox('Choose model version',versions,index=versions.index(active) if active in versions else 0,format_func=_version_label,key=f'activate_version_{_slug(name)}')
+            if st.button(f'Activate {_version_label(choice)} for {name}',disabled=choice==active and active_ok,type='primary',key=f'activate_action_{_slug(name)}'):
+                try:
+                    activate(name,choice)
+                    st.rerun()
+                except (ValueError,OSError) as exc:
+                    st.error(f'Activation failed: {exc}')
             if st.button('Keep current active version'):
                 st.info('No changes made to the active model.')
             # Building a ZIP on every widget interaction made the upload page slow.
@@ -1075,7 +1098,7 @@ def render_upload(default_mode=None, embedded=False):
                     st.session_state[backup_key]=prepared
             if prepared is not None and prepared.get('version')==version_key:
                 st.download_button('Download selected model and data for permanent backup',
-                                   prepared['bytes'],file_name=f'{_slug(name)}_{choice}_backup.zip',
+                                   prepared['bytes'],file_name=f'{re.sub(r"[^A-Za-z0-9_-]", "_", name)}_{choice}_backup.zip',
                                    mime='application/zip',key=f'download_backup_{_slug(name)}')
         else:
             st.info('New depot has no saved model yet. Upload data and train a new model before activation.')
@@ -1264,7 +1287,8 @@ def render_fast_forecast(name):
     </style>''', unsafe_allow_html=True)
     st.markdown('''<div class="ov-hero"><h1><svg viewBox="0 0 24 32" aria-hidden="true"><path d="M13.9 0 1.8 17.2h8.1L7.6 32 22.2 12.4h-8.4L13.9 0z"/></svg><span>Demand Forecast</span></h1><p>Configure demand predictions and grid capacity</p></div>''', unsafe_allow_html=True)
     v = registry().get(name, {})
-    st.markdown(f'<span class="ov-pill">Depot: {name} · Model: {v.get("active", "original")}</span>', unsafe_allow_html=True)
+    display_version = _version_label(v.get("active", "original")) if all(p.is_file() for p in active_paths(name)) else "Not activated / unavailable"
+    st.markdown(f'<span class="ov-pill">Depot: {html.escape(name)} · Model: {html.escape(display_version)}</span>', unsafe_allow_html=True)
 
     # Registered depots: explain readiness before presenting forecast controls.
     if name not in BUILTIN:
@@ -1286,7 +1310,7 @@ def render_fast_forecast(name):
         ready = data_ready and model_ready
         status = 'Short-term prerequisites available' if ready else 'Model or data preparation required'
         detail = ('Choose a forecast horizon below. Additional history may be required for extended forecasts.' if ready else
-                  'Open Depot Setup, choose Add / Update Depot Data & Model, select this depot, validate the observations, train a candidate and explicitly activate it.' if not model_ready else
+                  'Open Depot Setup, choose Add / Update Depot Data & Model, select this depot and activate an existing saved model. Train a candidate only if none is available.' if not model_ready else
                   'Upload or correct historical observations in Depot Setup before forecasting.')
         rows = [('Historical readings', f'{count:,} regularised readings'),
                 ('Short-term input check', 'Passed' if data_ready else 'Needs attention'),
