@@ -57,21 +57,21 @@ def render(selected=None):
                     _series = _snapshot['demand_kw']
                     _reference_reader = getattr(_ov_forecast_store, 'forecast_reference', None)
                     _ref = _reference_reader(_snapshot) if callable(_reference_reader) else None
-                    st.markdown("""<style>
-                    .st-key-ov_saved_forecast_metrics_initial [data-testid="stMetric"] {background:linear-gradient(145deg,#FBFDFF,#EEF4FC) !important;}
-                    .st-key-ov_saved_forecast_metrics_initial [data-testid="stMetricLabel"],
-                    .st-key-ov_saved_forecast_metrics_initial [data-testid="stMetricLabel"] * {color:#334155 !important;-webkit-text-fill-color:#334155 !important;opacity:1 !important;}
-                    .st-key-ov_saved_forecast_metrics_initial [data-testid="stMetricValue"],
-                    .st-key-ov_saved_forecast_metrics_initial [data-testid="stMetricValue"] * {color:#102E54 !important;-webkit-text-fill-color:#102E54 !important;opacity:1 !important;}
-                    </style>""".replace("ov_saved_forecast_metrics_initial", f"ov_saved_forecast_metrics_{render_phase}"), unsafe_allow_html=True)
-                    with st.container(key=f'ov_saved_forecast_metrics_{render_phase}'):
-                        _col1, _col2, _col3 = st.columns(3)
-                        _col1.metric('Saved LSTM peak', f'{max(_series):.2f} kW')
-                        _current_capacity, _current_warning = dep.configured_thresholds(depot)
-                        _col2.metric('Current configured grid limit', f'{_current_capacity:.2f} kW')
-                        if float(_snapshot['capacity_kw']) != _current_capacity:
-                            st.caption('Saved forecast used a previous capacity setting; regenerate to refresh the shared snapshot.')
-                        _col3.metric('Forecast readings', f'{len(_series):,}')
+                    _current_capacity, _current_warning = dep.configured_thresholds(depot)
+                    import streamlit.components.v1 as components
+                    _cards = [('Saved LSTM peak', f'{max(_series):.2f} kW'),
+                              ('Current configured grid limit', f'{_current_capacity:.2f} kW'),
+                              ('Forecast readings', f'{len(_series):,}')]
+                    _tiles = ''.join(f'<div class="tile"><div class="label">{html.escape(label)}</div><div class="value">{html.escape(value)}</div></div>' for label, value in _cards)
+                    components.html("""<style>
+                    *{box-sizing:border-box}body{margin:0;font-family:Arial,sans-serif}
+                    .tiles{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+                    .tile{background:linear-gradient(145deg,#FBFDFF,#EEF4FC);border:1px solid #cbdcf5;border-top:4px solid #2563eb;border-radius:16px;padding:18px;min-height:106px}
+                    .label{color:#334155;font-size:14px;font-weight:600;line-height:1.3}
+                    .value{color:#102E54;font-size:clamp(18px,3vw,32px);font-weight:800;margin-top:10px}
+                    </style><div class="tiles">""" + _tiles + "</div>", height=130, scrolling=False)
+                    if float(_snapshot['capacity_kw']) != _current_capacity:
+                        st.caption('Saved forecast used a previous capacity setting; regenerate to refresh the shared snapshot.')
                     render_card('Shared LSTM forecast reference', f'{depot} · {_snapshot["model"]}. This saved prediction is the common baseline for Planning, System Alerts and Reports.', tone='blue', reference=_ref)
                     _status_reader = getattr(_ov_forecast_store, 'last_save_status', None)
                     _save_diagnostics = _status_reader() if callable(_status_reader) else {}
