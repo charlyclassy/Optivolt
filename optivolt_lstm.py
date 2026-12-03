@@ -3794,7 +3794,7 @@ def _registered_card_grid(title, subtitle, tiles, performance=False):
     _cards = "".join(f'<div style="background:#21466b;border-radius:12px;padding:16px;min-width:0"><div style="color:#a5e8e3!important;font-size:14px">{_html_escape(str(label))}</div><div style="color:#fff!important;font-size:26px;font-weight:750;margin:6px 0">{_html_escape(str(value))}</div><div style="color:#dce8f5!important;font-size:13px">{_html_escape(str(detail))}</div></div>' for label,value,detail in tiles)
     if performance:
         from streamlit.components.v1 import html as _registered_performance_frame
-        _registered_performance_frame(f'''<style>body{{margin:0;font-family:Arial,sans-serif}} *{{box-sizing:border-box}} .tiles{{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}} @media(max-width:520px){{.tiles{{grid-template-columns:repeat(2,minmax(0,1fr))}}}}</style><div style="background:#102b50;border-radius:16px;padding:20px;color:white"><div style="color:#8ee8de;font-size:23px;font-weight:750">{_html_escape(title)}</div><div style="color:#dce8f5;margin:8px 0 16px">{_html_escape(subtitle)}</div><div class="tiles">{_cards}</div></div>''', height=410, scrolling=True)
+        _registered_performance_frame(f'''<style>body{{margin:0;font-family:Arial,sans-serif}} *{{box-sizing:border-box}} .tiles{{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}} @media(max-width:520px){{.tiles{{grid-template-columns:repeat(2,minmax(0,1fr))}}}}</style><div style="background:#102b50;border-radius:16px;padding:20px;color:white"><div style="color:#8ee8de;font-size:23px;font-weight:750">{_html_escape(title)}</div><div style="color:#dce8f5;margin:8px 0 16px">{_html_escape(subtitle)}</div><div class="tiles">{_cards}</div></div>''', height=(410 if len(tiles) > 4 else 300 if len(tiles) == 4 else 220), scrolling=True)
         return
     st.markdown(f'<div class="ov-registered-card" style="background:#102b50;border-radius:16px;padding:20px;margin:12px 0"><div style="color:#8ee8de!important;font-size:23px;font-weight:750">{_html_escape(title)}</div><div style="color:#dce8f5!important;margin:8px 0 16px">{_html_escape(subtitle)}</div><div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px">{_cards}</div></div><style>[data-testid="stApp"] .ov-registered-card div {{-webkit-text-fill-color:currentColor!important;opacity:1!important;}}</style>', unsafe_allow_html=True)
 
@@ -4268,7 +4268,7 @@ try:
                             st.line_chart(pd.DataFrame({"Observed (kW)": _transfer["actual"],
                                                         "Borrowed LSTM (kW)": _transfer["predicted"]},
                                                        index=_transfer["timestamps"]))
-                    if st.button("Generate baseline forecast" if _native else "Generate borrowed-model forecast", type="primary",
+                    if st.button("Generate baseline forecast", type="primary",
                                  disabled=(_source == "Select a source depot" or not _valid_seed),
                                  key="uploaded_planning_generate"):
                         try:
@@ -4307,6 +4307,12 @@ try:
                             and _result.get("history_fingerprint") == hashlib.sha256(
                                 pd.util.hash_pandas_object(_observations, index=True).values.tobytes()
                             ).hexdigest()):
+                        _planning_signature = hashlib.sha256(repr((_depot, _source, _hours, _future_start, _result.get("source_artifacts"), _result.get("history_fingerprint"), np.asarray(_result["values"], dtype=float).tobytes(), _cap, _preset, _growth, _fixed, _coincidence, _reduction, _flexible, _shift, _surge_enabled, _surge_start, _surge_duration, _surge_uplift, _cap_enabled, _load_cap)).encode()).hexdigest()
+                        if st.button("Generate planning forecast", type="primary", key="uploaded_planning_scenario_generate"):
+                            st.session_state["uploaded_planning_scenario_signature"] = _planning_signature
+                        if st.session_state.get("uploaded_planning_scenario_signature") != _planning_signature:
+                            st.info("Baseline ready. Generate the planning forecast to apply the current conditions.")
+                            st.stop()
                         _base = np.asarray(_result["values"], dtype=float)
                         _scenario = _base.copy() * (1 + _growth / 100)
                         _scenario += float(_fixed)
@@ -4330,14 +4336,14 @@ try:
                         _scenario = np.maximum(_scenario, 0)
                         st.markdown("### Step 3 — Capacity impact and comparison")
                         st.caption(f"Target depot: {_depot} · LSTM source: {_source} · Scenario: {_preset} · {len(_base)} 15-minute intervals")
-                        _registered_card_grid("Planning Results Summary", f"{_depot} · {_preset}", [("Forecast peak", f"{np.max(_base):.2f} kW", "Baseline"), ("Growth-adjusted peak", f"{np.max(_scenario):.2f} kW", "Scenario"), ("Intervals above capacity", str(int(np.sum(_scenario > _cap))), "15-minute intervals")])
+                        _registered_card_grid("Planning Results Summary", f"{_depot} · {_preset}", [("Forecast peak", f"{np.max(_base):.2f} kW", "Baseline"), ("Growth-adjusted peak", f"{np.max(_scenario):.2f} kW", "Scenario"), ("Intervals above capacity", str(int(np.sum(_scenario > _cap))), "15-minute intervals")], performance=True)
                         _chart = pd.DataFrame({("Baseline forecast (kW)" if _native else "Borrowed LSTM forecast (kW)"): _base,
                                                "Growth scenario (kW)": _scenario,
                                                "Capacity (kW)": _cap}, index=_result["times"])
                         st.line_chart(_chart)
-                        _registered_card_grid("Capacity Outlook", f"Planning threshold: {_cap:g} kW", [("Baseline energy", f"{np.sum(_base)*SAMPLING_MINUTES/60:.1f} kWh", "Forecast window"), ("Scenario energy", f"{np.sum(_scenario)*SAMPLING_MINUTES/60:.1f} kWh", "Forecast window"), ("Peak headroom", f"{_cap-np.max(_scenario):.2f} kW", "Capacity minus scenario peak"), ("Time above capacity", f"{np.sum(_scenario > _cap)*SAMPLING_MINUTES} min", "Cumulative duration")])
+                        _registered_card_grid("Capacity Outlook", f"Planning threshold: {_cap:g} kW", [("Baseline energy", f"{np.sum(_base)*SAMPLING_MINUTES/60:.1f} kWh", "Forecast window"), ("Scenario energy", f"{np.sum(_scenario)*SAMPLING_MINUTES/60:.1f} kWh", "Forecast window"), ("Peak headroom", f"{_cap-np.max(_scenario):.2f} kW", "Capacity minus scenario peak"), ("Time above capacity", f"{np.sum(_scenario > _cap)*SAMPLING_MINUTES} min", "Cumulative duration")], performance=True)
                         _risk = "Capacity exceeded" if np.any(_scenario > _cap) else "No modelled capacity exceedance"
-                        st.warning(_risk) if np.any(_scenario > _cap) else st.success(_risk)
+                        st.markdown('<div style="background:#FDE8E8;border:1px solid #B91C1C;border-radius:12px;padding:16px;color:#991B1B!important;-webkit-text-fill-color:#991B1B!important;font-weight:700">Capacity exceeded</div>', unsafe_allow_html=True) if np.any(_scenario > _cap) else st.success(_risk)
                         st.caption("A load cap is a hypothetical operational constraint, not proof that the depot can enforce it. A borrowed LSTM has not been validated on this depot.")
                         st.caption(f"Model assigned to {_depot}. These are scenario estimates, not validated model-performance results." if _native else f"Transfer model: {_source} → {_depot}. These are scenario estimates, not validated {_depot} model-performance results. "
                                    "Validate the borrowed model on this depot before operational decisions.")
