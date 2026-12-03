@@ -3862,7 +3862,7 @@ if (st.session_state.get("_optivolt_requested_section") == "📜 Archive History
 def _registered_card_grid(title, subtitle, tiles, performance=False):
     _columns = "repeat(auto-fit,minmax(min(100%,240px),1fr))" if title == "Capacity Outlook" else "repeat(auto-fit,minmax(190px,1fr))"
     _cards = "".join(f'<div style="background:#21466b;border-radius:12px;padding:16px;min-width:0"><div style="color:#a5e8e3!important;-webkit-text-fill-color:#a5e8e3!important;font-size:14px">{_html_escape(str(label))}</div><div style="color:#fff!important;-webkit-text-fill-color:#fff!important;font-size:26px;font-weight:750;margin:6px 0">{_html_escape(str(value))}</div><div style="color:#dce8f5!important;-webkit-text-fill-color:#dce8f5!important;font-size:13px">{_html_escape(str(detail))}</div></div>' for label,value,detail in tiles)
-    if title == "Shared Demand Prediction baseline":
+    if performance or title == "Shared Demand Prediction baseline":
         from streamlit.components.v1 import html as _registered_frame
         # Isolate card colours from application-wide Streamlit CSS.
         _document = f'''<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><style>
@@ -3870,9 +3870,9 @@ def _registered_card_grid(title, subtitle, tiles, performance=False):
         .ov-grid {{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}}
         @media(max-width:540px) {{.ov-grid {{grid-template-columns:repeat(3,minmax(0,1fr))}}}}
         .ov-grid > div {{overflow-wrap:anywhere}}
-        </style></head><body><div style="background:#102b50;border-radius:16px;padding:20px"><div style="color:#8ee8de;font-size:23px;font-weight:750">{_html_escape(title)}</div><div style="color:#dce8f5;margin:8px 0 16px">{_html_escape(subtitle)}</div><div class="ov-grid">{_cards}</div></div></body></html>'''
+        </style></head><body><div style="background:#102b50;border-radius:16px;padding:20px"><div style="color:#8ee8de!important;-webkit-text-fill-color:#8ee8de!important;font-size:23px;font-weight:750">{_html_escape(title)}</div><div style="color:#dce8f5!important;-webkit-text-fill-color:#dce8f5!important;margin:8px 0 16px">{_html_escape(subtitle)}</div><div class="ov-grid">{_cards}</div></div></body></html>'''
         _rows = (len(tiles) + 1) // 2
-        _registered_frame(_document, height=300, scrolling=False)
+        _registered_frame(_document, height=(170 + 155 * ((len(tiles) + 2) // 3)) if performance else 300, scrolling=False)
         return
     st.markdown(f'<div class="ov-registered-card" style="background:#102b50;border-radius:16px;padding:20px;margin:12px 0"><div style="color:#8ee8de!important;-webkit-text-fill-color:#8ee8de!important;font-size:23px;font-weight:750">{_html_escape(title)}</div><div style="color:#dce8f5!important;-webkit-text-fill-color:#dce8f5!important;margin:8px 0 16px">{_html_escape(subtitle)}</div><div style="display:grid;grid-template-columns:{_columns};gap:12px">{_cards}</div></div><style>[data-testid="stApp"] .ov-registered-card div {{opacity:1!important;}}</style>', unsafe_allow_html=True)
 
