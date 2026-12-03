@@ -3767,43 +3767,93 @@ if (st.session_state.get("_optivolt_requested_section") == "📜 Archive History
         st.stop()
     try:
         import long_term_lstm as _archive_long
-        _archive_short_versions = _archive_dep.available_versions(_archive_target)
-        _archive_long_versions = _archive_long.evaluation_versions(_archive_target)
-        _archive_family = st.radio("Forecasting model", ["LSTM 1", "LSTM 2"],
-            index=1 if _archive_long_versions and not _archive_short_versions else 0,
-            horizontal=True, key=f"archive_family_{_archive_target}")
+        # Archive evidence is independent of inference artifact availability.
+        _archive_root = _archive_dep.depot_dir(_archive_target)
+        _archive_records = {"LSTM 1": {}, "LSTM 2": {}}
+        _archive_issues = []
+        for _family_name, _folder_name in (("LSTM 1", "versions"), ("LSTM 2", "long_versions")):
+            for _path in sorted((_archive_root / _folder_name).glob("v*/metadata.json")):
+                try:
+                    _meta = _archive_json.loads(_path.read_text(encoding="utf-8"))
+                    if _meta.get("depot") != _archive_target or _meta.get("version") != _path.parent.name:
+                        _archive_issues.append(f"{_family_name} {_path.parent.name}: ownership or version mismatch")
+                        continue
+                    if not isinstance(_meta.get("candidate_metrics"), dict) or not _meta["candidate_metrics"]:
+                        _archive_issues.append(f"{_family_name} {_path.parent.name}: evaluation metrics missing")
+                        continue
+                    _archive_records[_family_name][_path.parent.name] = _meta
+                except (OSError, ValueError, AttributeError):
+                    _archive_issues.append(f"{_family_name} {_path.parent.name}: unreadable metadata")
+        _archive_families = [k for k,v in _archive_records.items() if v]
+        st.caption("Archive reader: dual-model evaluation metadata")
+        if not _archive_families:
+            st.warning("No saved evaluation metadata was found for this depot in the current organisation storage. A model may have been trained previously but its files may no longer be present.")
+            with st.expander("Archive storage diagnostics", expanded=True):
+                for _label, _sub in (("LSTM 1", "versions"), ("LSTM 2", "long_versions")):
+                    _dirs = [p for p in (_archive_root / _sub).glob("v*") if p.is_dir()]
+                    st.write(f"{_label}: {len(_dirs)} version folders; {sum((p / 'metadata.json').is_file() for p in _dirs)} metadata files")
+                st.write("Registered LSTM 1 version: " + str(_archive_dep.registry().get(_archive_target, {}).get("active", "Not recorded")))
+                st.write("Registered LSTM 2 version: " + str(_archive_long.active_version(_archive_target)))
+                for _issue in _archive_issues: st.write(_issue)
+            st.info("Check Depot Setup and restore a saved model/data backup if files were lost. Retrain only if evaluation evidence cannot be recovered.")
+            st.stop()
+        _archive_family = st.radio("Forecasting model", _archive_families, horizontal=True, key=f"archive_family_v2_{_archive_target}")
         _archive_is_long = _archive_family == "LSTM 2"
-        _archive_active = (_archive_long.active_version(_archive_target) if _archive_is_long else
-            _archive_dep.registry().get(_archive_target, {}).get("active"))
-        _archive_versions = _archive_long_versions if _archive_is_long else _archive_short_versions
-        if not _archive_versions:
-            st.info(f"No saved {_archive_family} evaluation is available for this depot. Select the other model type or review Depot Setup.")
-            st.stop()
-        _archive_version = st.selectbox("Saved evaluation version", _archive_versions,
-            index=_archive_versions.index(_archive_active) if _archive_active in _archive_versions else 0,
-            key=f"registered_archive_version_{_archive_target}_{_archive_family}")
-        _archive_path = _archive_dep.depot_dir(_archive_target) / ("long_versions" if _archive_is_long else "versions") / _archive_version / "metadata.json"
-        if not _archive_path.is_file():
-            st.info("No saved evaluation metadata is available for this version.")
-            st.stop()
-        _archive_meta = _archive_json.loads(_archive_path.read_text(encoding="utf-8"))
-        if _archive_meta.get("depot") != _archive_target or not _archive_meta.get("candidate_metrics"):
-            st.warning("Verified evaluation results are unavailable for this depot and version.")
-            st.stop()
-        _archive_cols = st.columns(3)
-        _archive_cols[0].metric("Model version", _archive_version)
-        _archive_cols[1].metric("Activation status", "Active" if _archive_version == _archive_active else "Saved candidate")
+        _archive_active = (_archive_long.active_version(_archive_target) if _archive_is_long else _archive_dep.registry().get(_archive_target, {}).get("active"))
+        _archive_versions = sorted(_archive_records[_archive_family], key=lambda v: int(v[1:]) if v[1:].isdigit() else -1, reverse=True)
+        _archive_version = st.selectbox("Saved evaluation version", _archive_versions, index=_archive_versions.index(_archive_active) if _archive_active in _archive_versions else 0, key=f"registered_archive_v2_{_archive_target}_{_archive_family}")
+        _archive_meta = _archive_records[_archive_family][_archive_version]
+        if _archive_issues:
+            with st.expander("Other archive records requiring attention"):
+                for _issue in _archive_issues: st.write(_issue)
+        from html import escape as _ae
         _archive_count = _archive_meta.get("test_windows" if _archive_is_long else "heldout_rows")
-        _archive_cols[2].metric("Held-out windows" if _archive_is_long else "Held-out observations", f"{int(_archive_count):,}" if _archive_count is not None else "Not recorded")
-        st.caption(f"Historical data through: {_archive_meta.get('last_observation' if _archive_is_long else 'data_through', 'Not recorded')}")
         _archive_metrics = _archive_meta["candidate_metrics"]
         _archive_base = _archive_meta.get("baseline_metrics" if _archive_is_long else "previous_day_baseline_metrics") or {}
-        _archive_table = {"Criterion": list(dict.fromkeys([*_archive_metrics, *_archive_base]))}
-        _archive_table[_archive_family] = [_archive_metrics.get(k) for k in _archive_table["Criterion"]]
-        if _archive_base:
-            _archive_table["30-day persistence" if _archive_is_long else "Previous-day baseline"] = [_archive_base.get(k) for k in _archive_table["Criterion"]]
-        st.subheader("Saved historical evaluation")
-        st.dataframe(pd.DataFrame(_archive_table), hide_index=True, use_container_width=True)
+        _archive_basename = "30-day persistence" if _archive_is_long else "Previous-day baseline"
+        def _archive_num(value):
+            try:
+                n = float(value)
+                return n if np.isfinite(n) else None
+            except (ValueError, TypeError):
+                return None
+        def _archive_fmt(value):
+            n = _archive_num(value)
+            return f"{n:,.3f}".rstrip("0").rstrip(".") if n is not None else "N/A"
+        _archive_tiles = [("Model version", _archive_version), ("Activation status", "Registered active" if _archive_version == _archive_active else "Archived"), ("Held-out windows" if _archive_is_long else "Held-out observations", f"{int(_archive_count):,}" if _archive_count is not None else "Not recorded")]
+        _archive_cards = ''.join(f'<div class="tile"><small>{_ae(str(k))}</small><strong>{_ae(str(v))}</strong></div>' for k,v in _archive_tiles)
+        _archive_rows = []
+        for _k in dict.fromkeys([*_archive_metrics, *_archive_base]):
+            _v = _archive_metrics.get(_k)
+            _bv = _archive_base.get(_k)
+            _archive_rows.append(f'<tr><td>{_ae(str(_k))}</td><td>{_archive_fmt(_v)}</td>' + (f'<td>{_archive_fmt(_bv)}</td>' if _archive_base else '') + '</tr>')
+        _archive_date = _ae(str(_archive_meta.get('last_observation' if _archive_is_long else 'data_through', 'Not recorded')))
+        _archive_improvements = []
+        for _k in ("MAE (kW)", "RMSE (kW)"):
+            _v, _bv = _archive_num(_archive_metrics.get(_k)), _archive_num(_archive_base.get(_k))
+            if _v is not None and _bv is not None and _bv > 0:
+                _change = 100 * (_bv - _v) / _bv
+                _archive_improvements.append(f"{_k.split(' ')[0]}: {abs(_change):.1f}% {'lower' if _change >= 0 else 'higher'} than baseline")
+        _archive_recall = _archive_num(_archive_metrics.get("Breach recall (%)"))
+        if _archive_recall == 0:
+            _archive_improvements.append("Breach recall: 0% — no successful breach detections recorded by this metric.")
+        _archive_summary = _ae(" · ".join(_archive_improvements))
+        _archive_head = f'<th>{_ae(_archive_basename)}</th>' if _archive_base else ''
+        st.markdown(f'''<div class="ov-archive"><style>
+        .ov-archive {{background:#102b50;border-radius:18px;padding:22px;margin:12px 0;color:#fff;font-family:Arial,sans-serif}}
+        .ov-archive * {{box-sizing:border-box;opacity:1!important;-webkit-text-fill-color:currentColor!important}}
+        .ov-archive h3 {{color:#9ce9e2!important;margin:0 0 12px;font-size:24px}}
+        .ov-archive .tiles {{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;margin:16px 0}}
+        .ov-archive .tile {{background:#21466b;border-radius:12px;padding:16px;border-top:3px solid #35c4c7}}
+        .ov-archive small {{display:block;color:#bce5ed!important;font-size:14px}}
+        .ov-archive strong {{display:block;color:#fff!important;font-size:23px;margin-top:8px}}
+        .ov-archive p {{color:#dce8f5!important;margin:12px 0}}
+        .ov-archive table {{width:100%;border-collapse:collapse;background:#173858;border:0!important;font-size:15px}}
+        .ov-archive th,.ov-archive td {{padding:12px!important;border:0!important;border-bottom:1px solid #365573!important;color:#fff!important;text-align:left}}
+        .ov-archive th {{background:#21466b;color:#a5e8e3!important}}
+        .ov-archive tr:nth-child(even) td {{background:#1c4062}}
+        .ov-archive td:not(:first-child) {{font-variant-numeric:tabular-nums}}
+        </style><h3>Archived model evaluation</h3><p>{_ae(_archive_target)} · {_ae(_archive_family)}</p><div class="tiles">{_archive_cards}</div><p>Historical data through: {_archive_date}</p><h3>Saved historical evaluation</h3><div style="overflow-x:auto"><table><thead><tr><th>Criterion</th><th>{_ae(_archive_family)}</th>{_archive_head}</tr></thead><tbody>{''.join(_archive_rows)}</tbody></table></div><p>N/A = unavailable or undefined in saved evaluation.</p><p>{_archive_summary}</p></div>''', unsafe_allow_html=True)
         st.caption("Saved training-time metrics only. Individual timestamped predictions and residuals are not stored by this model version. No other depot's data is substituted.")
     except Exception as _archive_exc:
         st.error(f"Archive unavailable for {_archive_target}: {_archive_exc}")
