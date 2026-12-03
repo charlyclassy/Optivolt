@@ -4104,7 +4104,7 @@ try:
                     _optivolt_info_cards([("SELECTED DEPOT", _depot),
                         ("HISTORICAL READINGS", f"{len(_observations):,}"),
                         ("GRID CAPACITY", f"{_cap:.1f} kW"),
-                        ("MODEL STATUS", "See saved baseline" if _planning_registered else "Source required")])
+                        ("MODEL STATUS", "Saved baseline" if _planning_registered else "Source required")])
                     import long_term_lstm as _planning_long
                     _native = _planning_registered and (all(p.is_file() for p in _planning_dep.active_paths(_depot)) or _planning_long.model_available(_depot))
                     if _planning_registered and not _native:
@@ -4137,10 +4137,18 @@ try:
                                 raise ValueError("The saved forecast predates this model or data revision, or has no revision metadata.")
                             _times = pd.DatetimeIndex(pd.to_datetime(_payload["timestamps"], errors="raise"))
                             _values = np.asarray(_payload["demand_kw"], dtype=float)
-                            if (len(_times) < 8 or len(_times) != len(_values) or _times.hasnans
-                                    or not np.isfinite(_values).all() or not _times.is_unique
-                                    or not np.all(np.diff(_times.asi8) == pd.Timedelta(minutes=SAMPLING_MINUTES).value)):
-                                raise ValueError("The saved forecast has invalid or incomplete 15-minute intervals.")
+                            if len(_times) < 8 or len(_times) != len(_values) or _values.ndim != 1:
+                                raise ValueError("Saved forecast has insufficient intervals or mismatched timestamps and demand values.")
+                            if _times.hasnans or not _times.is_unique:
+                                raise ValueError("Saved forecast contains missing or duplicate timestamps.")
+                            if not np.isfinite(_values).all():
+                                raise ValueError("Saved forecast contains non-finite demand values.")
+                            # Compare timedeltas directly: pandas datetime storage may use us or ns.
+                            _steps = _times[1:] - _times[:-1]
+                            _bad_steps = np.flatnonzero(_steps != pd.Timedelta(minutes=SAMPLING_MINUTES))
+                            if len(_bad_steps):
+                                _i = int(_bad_steps[0])
+                                raise ValueError(f"Saved forecast has {len(_bad_steps)} irregular intervals; first: {_times[_i]} to {_times[_i+1]} (expected 15 minutes).")
                             _hours = len(_times) * SAMPLING_MINUTES / 60
                             _ref = _shared_store.forecast_reference(_payload)
                             _shared_result = {"depot": _depot, "source": _source, "hours": _hours,
