@@ -3821,7 +3821,7 @@ if (st.session_state.get("_optivolt_requested_section") == "📜 Archive History
             n = _archive_num(value)
             return f"{n:,.3f}".rstrip("0").rstrip(".") if n is not None else "N/A"
         _archive_tiles = [("Model version", _archive_version), ("Activation status", "Registered active" if _archive_version == _archive_active else "Archived"), ("Held-out windows" if _archive_is_long else "Held-out observations", f"{int(_archive_count):,}" if _archive_count is not None else "Not recorded")]
-        _archive_cards = ''.join(f'<div class="tile"><small>{_ae(str(k))}</small><strong>{_ae(str(v))}</strong></div>' for k,v in _archive_tiles)
+        _archive_cards = ''.join(f'<div class="tile"><small>{_ae(str(k))}</small><strong style="color:#ffffff!important;-webkit-text-fill-color:#ffffff!important">{_ae(str(v))}</strong></div>' for k,v in _archive_tiles)
         _archive_rows = []
         for _k in dict.fromkeys([*_archive_metrics, *_archive_base]):
             _v = _archive_metrics.get(_k)
@@ -3846,14 +3846,14 @@ if (st.session_state.get("_optivolt_requested_section") == "📜 Archive History
         .ov-archive .tiles {{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;margin:16px 0}}
         .ov-archive .tile {{background:#21466b;border-radius:12px;padding:16px;border-top:3px solid #35c4c7}}
         .ov-archive small {{display:block;color:#bce5ed!important;font-size:14px}}
-        .ov-archive strong {{display:block;color:#fff!important;font-size:23px;margin-top:8px}}
+        .ov-archive .tile strong {{display:block;color:#fff!important;-webkit-text-fill-color:#fff!important;font-size:23px;margin-top:8px}}
         .ov-archive p {{color:#dce8f5!important;margin:12px 0}}
         .ov-archive table {{width:100%;border-collapse:collapse;background:#173858;border:0!important;font-size:15px}}
         .ov-archive th,.ov-archive td {{padding:12px!important;border:0!important;border-bottom:1px solid #365573!important;color:#fff!important;text-align:left}}
         .ov-archive th {{background:#21466b;color:#a5e8e3!important}}
         .ov-archive tr:nth-child(even) td {{background:#1c4062}}
         .ov-archive td:not(:first-child) {{font-variant-numeric:tabular-nums}}
-        </style><h3>Archived model evaluation</h3><p>{_ae(_archive_target)} · {_ae(_archive_family)}</p><div class="tiles">{_archive_cards}</div><p>Historical data through: {_archive_date}</p><h3>Saved historical evaluation</h3><div style="overflow-x:auto"><table><thead><tr><th>Criterion</th><th>{_ae(_archive_family)}</th>{_archive_head}</tr></thead><tbody>{''.join(_archive_rows)}</tbody></table></div><p>N/A = unavailable or undefined in saved evaluation.</p><p>{_archive_summary}</p></div>''', unsafe_allow_html=True)
+        </style><div role="heading" aria-level="3" style="color:#9ce9e2!important;-webkit-text-fill-color:#9ce9e2!important;font-size:24px;font-weight:750;margin:0 0 12px">Archived model evaluation</div><p>{_ae(_archive_target)} · {_ae(_archive_family)}</p><div class="tiles">{_archive_cards}</div><p>Historical data through: {_archive_date}</p><div role="heading" aria-level="3" style="color:#9ce9e2!important;-webkit-text-fill-color:#9ce9e2!important;font-size:24px;font-weight:750;margin:16px 0 12px">Saved historical evaluation</div><div style="overflow-x:auto"><table><thead><tr><th>Criterion</th><th>{_ae(_archive_family)}</th>{_archive_head}</tr></thead><tbody>{''.join(_archive_rows)}</tbody></table></div><p>N/A = unavailable or undefined in saved evaluation.</p><p>{_archive_summary}</p></div>''', unsafe_allow_html=True)
         st.caption("Saved training-time metrics only. Individual timestamped predictions and residuals are not stored by this model version. No other depot's data is substituted.")
     except Exception as _archive_exc:
         st.error(f"Archive unavailable for {_archive_target}: {_archive_exc}")
@@ -3861,10 +3861,6 @@ if (st.session_state.get("_optivolt_requested_section") == "📜 Archive History
 
 def _registered_card_grid(title, subtitle, tiles, performance=False):
     _cards = "".join(f'<div style="background:#21466b;border-radius:12px;padding:16px;min-width:0"><div style="color:#a5e8e3!important;font-size:14px">{_html_escape(str(label))}</div><div style="color:#fff!important;font-size:26px;font-weight:750;margin:6px 0">{_html_escape(str(value))}</div><div style="color:#dce8f5!important;font-size:13px">{_html_escape(str(detail))}</div></div>' for label,value,detail in tiles)
-    if performance:
-        from streamlit.components.v1 import html as _registered_performance_frame
-        _registered_performance_frame(f'''<style>body{{margin:0;font-family:Arial,sans-serif}} *{{box-sizing:border-box}} .tiles{{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}} @media(max-width:520px){{.tiles{{grid-template-columns:repeat(2,minmax(0,1fr))}}}}</style><div style="background:#102b50;border-radius:16px;padding:20px;color:white"><div style="color:#8ee8de;font-size:23px;font-weight:750">{_html_escape(title)}</div><div style="color:#dce8f5;margin:8px 0 16px">{_html_escape(subtitle)}</div><div class="tiles">{_cards}</div></div>''', height=(410 if len(tiles) > 4 else 300 if len(tiles) == 4 else 220), scrolling=True)
-        return
     st.markdown(f'<div class="ov-registered-card" style="background:#102b50;border-radius:16px;padding:20px;margin:12px 0"><div style="color:#8ee8de!important;font-size:23px;font-weight:750">{_html_escape(title)}</div><div style="color:#dce8f5!important;margin:8px 0 16px">{_html_escape(subtitle)}</div><div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px">{_cards}</div></div><style>[data-testid="stApp"] .ov-registered-card div {{-webkit-text-fill-color:currentColor!important;opacity:1!important;}}</style>', unsafe_allow_html=True)
 
 # Registered-depot performance uses saved depot-specific evaluation evidence.
@@ -3931,9 +3927,48 @@ if (st.session_state.get("_optivolt_requested_section") == "⚙️ Model Perform
                 _detail += f" · {abs(_change):.1f}% {'lower' if _change >= 0 else 'higher'} error"
             _tiles.append((_label, _value, _detail))
         _registered_card_grid("Held-out model evaluation", f"{_target} · {_family} {_version} · " + ("Direct 30-day prediction" if _is_long else "One-step prediction"), _tiles, performance=True)
-        st.markdown("#### Model comparison scorecard")
         _score = _results.set_index("Model").T.reset_index().rename(columns={"index":"Evaluation criterion"})
-        st.dataframe(_score, hide_index=True, use_container_width=True, height=min(650, 38*(len(_score)+1)))
+        _directions = {m: (1 if higher else -1) for m, _, _, higher in _criteria}
+        _directions.update({"Breach precision (%)": 1, "Specificity (%)": 1})
+        _score_html = []
+        for _, _row in _score.iterrows():
+            _metric = str(_row.iloc[0])
+            _vals = [_saved_number({"v": v}, "v") for v in _row.iloc[1:]]
+            _direction = _directions.get(_metric)
+            _finite = [v for v in _vals if v is not None]
+            _best = (max(_finite) if _direction == 1 else min(_finite)) if _direction and len(_finite) > 1 else None
+            if _metric == "Mean bias error (kW)" and len(_finite) > 1:
+                _best = min(_finite, key=abs)
+            _cells = []
+            for _v, _raw in zip(_vals, _row.iloc[1:]):
+                _winner = _best is not None and _v is not None and np.isclose(_v, _best)
+                _display = "N/A" if _v is None else (f"{_v:,.0f}" if _metric == "Observations" else f"{_v:.1f}" if "(%)" in _metric else f"{_v:.3f}")
+                _cells.append(f'<td class="{"best" if _winner else ""}">{_html_escape(_display)}</td>')
+            _score_html.append(f'<tr><td>{_html_escape(_metric)}</td>{"".join(_cells)}</tr>')
+        _headers = "".join(f'<th>{_html_escape(str(c))}</th>' for c in _score.columns)
+        _insights = []
+        for _metric in ("MAE (kW)", "RMSE (kW)"):
+            _v, _b = _saved_number(_candidate, _metric), _saved_number(_baseline, _metric)
+            if _v is not None and _b is not None and _b > 0:
+                _change = 100 * (_b - _v) / _b
+                _insights.append(f"{_metric}: {abs(_change):.1f}% {'lower' if _change >= 0 else 'higher'} than persistence.")
+        _specificity = _saved_number(_candidate, "Specificity (%)")
+        _recall = _saved_number(_candidate, "Breach recall (%)")
+        if _recall is not None:
+            _insights.append(f"Breach recall: {_recall:.1f}%.")
+        if _specificity is not None:
+            _insights.append(f"Specificity: {_specificity:.1f}%." + (" The saved specificity indicates no successful identification of non-breach intervals; check class counts before interpreting." if _specificity == 0 else ""))
+        st.markdown(f'''<div class="ov-score"><style>
+        .ov-score {{background:#102b50;color:white;border-radius:18px;padding:22px;margin:12px 0;font-family:Arial,sans-serif}}
+        .ov-score * {{box-sizing:border-box;opacity:1!important;-webkit-text-fill-color:currentColor!important}}
+        .ov-score h3 {{color:#9ce9e2!important;margin:0 0 14px;font-size:23px}}
+        .ov-score table {{width:100%;border-collapse:collapse;background:#173858;font-size:15px}}
+        .ov-score th,.ov-score td {{padding:12px!important;border:0!important;border-bottom:1px solid #365573!important;color:#fff!important;text-align:left}}
+        .ov-score th {{background:#21466b;color:#a5e8e3!important}}
+        .ov-score tr:nth-child(even) td {{background:#1c4062}}
+        .ov-score td.best {{color:#a7f3d0!important;font-weight:700;background:#164e50!important}}
+        .ov-score p {{color:#dce8f5!important;margin:12px 0}}
+        </style><h3>Model comparison scorecard</h3><div style="overflow-x:auto"><table><thead><tr>{_headers}</tr></thead><tbody>{"".join(_score_html)}</tbody></table></div><p>Green = best available comparable result. N/A = unavailable or undefined.</p><div style="background:#21466b;border-radius:12px;padding:16px"><h3>Performance interpretation</h3><p>{_html_escape(" ".join(_insights) or "No comparable metrics available.")}</p></div></div>''', unsafe_allow_html=True)
         st.markdown("#### Model comparison charts")
         with st.expander("Detailed model comparison charts", expanded=False):
             _chart_metrics = [m for m in ("MAE (kW)", "RMSE (kW)", "R²", "Breach recall (%)", "False alarm ratio (%)", "F1-score", "Balanced accuracy (%)", "Peak-demand MAE (kW)", "Training duration (s)") if m in _results and _results[m].notna().any()]
