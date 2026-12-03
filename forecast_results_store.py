@@ -33,7 +33,7 @@ def _key(depot):
     return str(_path(depot).resolve())
 
 
-def save(depot, prediction, capacity, model_label, model_version=None):
+def save(depot, prediction, capacity, model_label, model_version=None, model_revision=None, dataset_revision=None):
     import math
     import tempfile
     series = pd.Series(prediction, dtype=float).sort_index()
@@ -47,6 +47,10 @@ def save(depot, prediction, capacity, model_label, model_version=None):
         'timestamps': [pd.Timestamp(t).isoformat() for t in series.index],
         'demand_kw': [float(v) for v in series.to_numpy()],
     }
+    if model_revision is not None:
+        payload['model_revision'] = list(model_revision)
+    if dataset_revision is not None:
+        payload['dataset_revision'] = list(dataset_revision)
     state = _session()
     cache = dict(state.get('_ov_shared_forecasts', {}))
     cache[_key(depot)] = payload

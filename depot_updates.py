@@ -1541,6 +1541,8 @@ def render_fast_forecast(name):
                 'LSTM 2 · 30-day forecast' if method.startswith('Dedicated')
                 else ('LSTM 1 · hybrid forecast' if hours > 72
                       else 'LSTM 1 · short-term forecast'),
+                model_version=('LSTM 2' if method.startswith('Dedicated') else registry().get(name, {}).get('active', 'original')),
+                model_revision=model_revision(name), dataset_revision=dataset_revision(name),
             )
             _saved_again = forecast_results_store.load(name)
             if _saved_again is None or forecast_results_store.forecast_reference(_saved_again) != forecast_results_store.forecast_reference(_saved_payload):

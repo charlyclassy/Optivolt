@@ -4114,15 +4114,38 @@ try:
                     ]
                     _source = _depot if _native else st.selectbox("Borrow a saved LSTM trained on", ["Select a source depot"] + _sources,
                                            key="uploaded_planning_source")
-                    _hours = st.selectbox("Forecast duration", [24, 48, 72, 168, 336, 720], key="uploaded_planning_hours",
-                                          format_func=lambda n: f"{n} hours")
                     _future_start = None
+                    _shared_result = None
                     if _native:
-                        from datetime import date as _plan_date, timedelta as _plan_delta
-                        _mode = st.radio("Baseline forecast mode", ["After latest observations", "Future demand prediction"], key="registered_planning_mode")
-                        if _mode == "Future demand prediction":
-                            _future_start = st.date_input("Baseline prediction start date", value=_plan_date.today()+_plan_delta(days=1), min_value=_plan_date.today(), key="registered_planning_date")
-                            st.caption("Future baseline uses a historical-pattern input with zero assumed growth; planning adjustments are applied afterwards.")
+                        import forecast_results_store as _shared_store
+                        try:
+                            _payload = _shared_store.load(_depot)
+                            if not _payload:
+                                raise ValueError("No saved forecast exists for this depot.")
+                            if (_payload.get("model_revision") != list(_planning_dep.model_revision(_depot))
+                                    or _payload.get("dataset_revision") != list(_planning_dep.dataset_revision(_depot))):
+                                raise ValueError("The saved forecast predates this model or data revision, or has no revision metadata.")
+                            _times = pd.DatetimeIndex(pd.to_datetime(_payload["timestamps"], errors="raise"))
+                            _values = np.asarray(_payload["demand_kw"], dtype=float)
+                            if (len(_times) < 8 or len(_times) != len(_values) or _times.hasnans
+                                    or not np.isfinite(_values).all() or not _times.is_unique
+                                    or not np.all(np.diff(_times.asi8) == pd.Timedelta(minutes=SAMPLING_MINUTES).value)):
+                                raise ValueError("The saved forecast has invalid or incomplete 15-minute intervals.")
+                            _hours = len(_times) * SAMPLING_MINUTES / 60
+                            _ref = _shared_store.forecast_reference(_payload)
+                            _shared_result = {"depot": _depot, "source": _source, "hours": _hours,
+                                "future_start": str(_future_start), "source_artifacts": _planning_dep.model_revision(_depot),
+                                "times": _times, "values": _values, "history_end": str(_observations.index.max()),
+                                "history_fingerprint": hashlib.sha256(pd.util.hash_pandas_object(_observations, index=True).values.tobytes()).hexdigest(),
+                                "forecast_reference": _ref}
+                        except (OSError, ValueError, TypeError, KeyError) as _exc:
+                            st.info(f"{_exc} Open Demand Prediction, select this depot and generate a forecast before planning.")
+                            st.stop()
+                        st.markdown("### Step 1 — Saved baseline forecast")
+                        _registered_card_grid("Shared Demand Prediction baseline", f"{_depot} · {_payload.get('model', 'Saved forecast')}", [("Forecast duration", f"{_hours:g} hours", f"{len(_times)} readings"), ("Baseline peak", f"{np.max(_values):.2f} kW", "Unchanged saved forecast"), ("Model version", str(_payload.get('model_version', 'active')), f"Reference: {_ref}")], performance=True)
+                        st.caption(f"Forecast window: {_times[0]:%d %b %Y %H:%M} to {(_times[-1]+pd.Timedelta(minutes=SAMPLING_MINUTES)):%d %b %Y %H:%M} (end exclusive). To change dates or duration, generate a new forecast in Demand Prediction.")
+                    else:
+                        _hours = st.selectbox("Forecast duration", [24, 48, 72, 168, 336, 720], key="uploaded_planning_hours", format_func=lambda n: f"{n} hours")
                     st.markdown("### Step 2 — Apply planning conditions")
                     st.caption("These adjustments apply to the selected depot's baseline forecast. They do not retrain the LSTM.")
                     _preset = st.selectbox("Planning preset", ["Custom", "No operational changes", "Fleet expansion", "Managed charging"], key="uploaded_plan_preset")
@@ -4206,7 +4229,7 @@ try:
                             _flexible = st.slider("Flexible charging available (%)", 0, 100, _pflex, 5, key="uploaded_planning_flexible")
                             _shift = st.selectbox("Charging time shift (hours)", [0.0, 0.5, 1.0, 2.0, 4.0], index=[0.0, 0.5, 1.0, 2.0, 4.0].index(float(_pshift)), key="uploaded_planning_shift")
                             _surge_enabled = st.checkbox("Add temporary charging surge", key="uploaded_planning_surge_enabled")
-                            _surge_start = st.number_input("Surge starts after (hours)", 0.0, float(_hours)-0.25, 2.0, 0.5, disabled=not _surge_enabled, key="uploaded_planning_surge_start")
+                            _surge_start = st.number_input("Surge starts after (hours)", 0.0, float(_hours)-0.25, min(2.0, float(_hours)-0.25), 0.5, disabled=not _surge_enabled, key="uploaded_planning_surge_start")
                             _surge_duration = st.number_input("Surge duration (hours)", 0.25, float(_hours), 1.0, 0.25, disabled=not _surge_enabled, key="uploaded_planning_surge_duration")
                             _surge_uplift = st.slider("Temporary surge uplift (%)", 0, 150, 25, 5, disabled=not _surge_enabled, key="uploaded_planning_surge_uplift")
                             _cap_enabled = st.checkbox("Apply peak-period load cap", key="uploaded_planning_cap_enabled")
@@ -4220,7 +4243,7 @@ try:
                             _valid_seed = True
                         except ValueError:
                             _valid_seed = False
-                    if not _valid_seed:
+                    if not _valid_seed and not _native:
                         st.warning("The latest 24-hour input window is incomplete after 15-minute alignment. Upload valid consecutive readings covering the latest 24 hours in Depot Setup, then return here. Missing demand is not filled.")
                     if not _sources and not _native:
                         st.info("No compatible saved source-model artifacts are currently available.")
@@ -4280,16 +4303,13 @@ try:
                             st.line_chart(pd.DataFrame({"Observed (kW)": _transfer["actual"],
                                                         "Borrowed LSTM (kW)": _transfer["predicted"]},
                                                        index=_transfer["timestamps"]))
-                    if st.button("Generate baseline forecast", type="primary",
+                    if not _native and st.button("Generate baseline forecast", type="primary",
                                  disabled=(_source == "Select a source depot" or not _valid_seed),
                                  key="uploaded_planning_generate"):
                         try:
                             with st.spinner(f"Forecasting {_depot} with the {_source}-trained model..."):
                                 _signature = _saved_lstm_artifact_signature(_source)
-                                if _native:
-                                    _, _forecast = _planning_dep._cached_extended_forecast(_depot, _planning_dep.model_revision(_depot), _planning_dep.dataset_revision(_depot), _hours, start_date=str(_future_start) if _future_start is not None else None, growth_pct=0, run_id=__import__("time").time_ns())
-                                    _times, _values = _forecast.index, _forecast.to_numpy()
-                                elif _signature is None:
+                                if _signature is None:
                                     raise FileNotFoundError("The selected source model or scalers are no longer available.")
                                 if not _native:
                                     _borrow_model, _borrow_scalers, _ = _load_saved_builtin_model(_source, _signature)
@@ -4310,7 +4330,7 @@ try:
                             }
                         except Exception as _err:
                             st.error(f"Forecast could not be generated: {_err}")
-                    _result = st.session_state.get("uploaded_planning_result")
+                    _result = _shared_result if _native else st.session_state.get("uploaded_planning_result")
                     if (_result and _result["depot"] == _depot and _result["source"] == _source
                             and _result["hours"] == _hours and _result.get("future_start") == str(_future_start)
                             and _result.get("source_artifacts") is not None
@@ -4319,7 +4339,7 @@ try:
                             and _result.get("history_fingerprint") == hashlib.sha256(
                                 pd.util.hash_pandas_object(_observations, index=True).values.tobytes()
                             ).hexdigest()):
-                        _planning_signature = hashlib.sha256(repr((_depot, _source, _hours, _future_start, _result.get("source_artifacts"), _result.get("history_fingerprint"), np.asarray(_result["values"], dtype=float).tobytes(), _cap, _preset, _growth, _fixed, _coincidence, _reduction, _flexible, _shift, _surge_enabled, _surge_start, _surge_duration, _surge_uplift, _cap_enabled, _load_cap)).encode()).hexdigest()
+                        _planning_signature = hashlib.sha256(repr((_depot, _source, _hours, _future_start, _result.get("source_artifacts"), _result.get("history_fingerprint"), _result.get("forecast_reference"), np.asarray(_result["values"], dtype=float).tobytes(), _cap, _preset, _growth, _fixed, _coincidence, _reduction, _flexible, _shift, _surge_enabled, _surge_start, _surge_duration, _surge_uplift, _cap_enabled, _load_cap)).encode()).hexdigest()
                         if st.button("Generate planning forecast", type="primary", key="uploaded_planning_scenario_generate"):
                             st.session_state["uploaded_planning_scenario_signature"] = _planning_signature
                         if st.session_state.get("uploaded_planning_scenario_signature") != _planning_signature:
@@ -4364,9 +4384,9 @@ try:
                         _plan_fig.update_xaxes(range=[_plot_times[0], _plot_times[-1]], showgrid=True, gridcolor="#E2E8F0")
                         _plan_fig.update_yaxes(range=[0, max(float(np.max(_base)), float(np.max(_scenario)), _cap, 1.0)*1.12], gridcolor="#E2E8F0")
                         _optivolt_plotly_chart(_plan_fig, use_container_width=True, key="registered_planning_capacity_chart")
-                        st.caption("Original 15-minute forecast values; no curve smoothing or artificial peaks. " + ("The baseline uses the same registered-depot forecast engine as Demand Prediction." if _native else "The baseline uses the selected borrowed LSTM."))
-                        if _native and _hours > 72:
-                            st.caption("Extended forecast: first 72 hours use recursive LSTM predictions; later intervals use the historical demand profile.")
+                        st.caption("Original 15-minute forecast values; no curve smoothing or artificial peaks. " + ("The baseline is the exact saved Demand Prediction forecast; only the planning scenario is adjusted." if _native else "The baseline uses the selected borrowed LSTM."))
+                        if _native:
+                            st.caption(f"Shared forecast reference: {_ref} · {_payload.get('model', 'Saved forecast')}")
                         with st.expander("Compare with recent observed demand", expanded=False):
                             _recent_observed = _observations.tail(7*24*60//SAMPLING_MINUTES)
                             _hist_fig = go.Figure(go.Scatter(x=_recent_observed.index, y=_recent_observed.to_numpy(), mode="lines", name="Observed demand", line=dict(color="#2563EB", width=1.6, shape="linear")))
@@ -4376,22 +4396,38 @@ try:
                             _optivolt_plotly_chart(_hist_fig, use_container_width=True, key="registered_planning_observed_chart")
                             st.caption("Observed readings and future predictions cover different periods. Recursive forecasts can smooth short-term fluctuations; this comparison is not an accuracy evaluation.")
                         _registered_card_grid("Capacity Outlook", f"Planning threshold: {_cap:g} kW", [("Baseline energy", f"{np.sum(_base)*SAMPLING_MINUTES/60:.1f} kWh", "Forecast window"), ("Scenario energy", f"{np.sum(_scenario)*SAMPLING_MINUTES/60:.1f} kWh", "Forecast window"), ("Peak headroom", f"{_cap-np.max(_scenario):.2f} kW", "Capacity minus scenario peak"), ("Time above capacity", f"{np.sum(_scenario > _cap)*SAMPLING_MINUTES} min", "Cumulative duration")], performance=True)
-                        _risk = "Capacity exceeded" if np.any(_scenario > _cap) else "No modelled capacity exceedance"
-                        if np.any(_scenario > _cap):
-                            from streamlit.components.v1 import html as _capacity_warning_frame
-                            _warning_peak = float(np.max(_scenario))
-                            _warning_minutes = int(np.sum(_scenario > _cap) * SAMPLING_MINUTES)
-                            _warning_hours, _warning_remainder = divmod(_warning_minutes, 60)
-                            _capacity_warning_frame(f'''<div style="box-sizing:border-box;background:#FDE8E8;border:1px solid #B91C1C;border-left:6px solid #B91C1C;border-radius:14px;padding:18px;font-family:Arial,sans-serif;color:#7F1D1D;line-height:1.5">
-                            <div style="font-size:22px;font-weight:750;color:#B91C1C">Capacity exceeded — High risk</div>
-                            <div style="margin:8px 0">Projected peak <b>{_warning_peak:.2f} kW</b> exceeds the configured capacity of <b>{_cap:.2f} kW</b> by <b>{_warning_peak-_cap:.2f} kW</b>.</div>
-                            <div><b>Time above capacity:</b> {_warning_hours} h {_warning_remainder:02d} min (cumulative).</div>
-                            <div style="border-top:1px solid #F5B7B7;margin-top:12px;padding-top:10px"><b>Recommended action:</b> Consider managed or staggered charging and review grid capacity before accommodating the proposed demand growth.</div></div>''', height=245, scrolling=True)
+                        from streamlit.components.v1 import html as _capacity_status_frame
+                        _status_peak = float(np.max(_scenario))
+                        _status_headroom = float(_cap - _status_peak)
+                        _status_spare = 100 * _status_headroom / _cap if _cap > 0 else 0.0
+                        _status_minutes = int(np.sum(_scenario > _cap) * SAMPLING_MINUTES)
+                        _status_h, _status_m = divmod(_status_minutes, 60)
+                        if _status_peak > _cap:
+                            _status_title = "Capacity exceeded — High risk"
+                            _status_colour, _status_bg = "#991B1B", "#FDE8E8"
+                            _status_detail = f"The scenario peak exceeds grid capacity by {-_status_headroom:.2f} kW. Predicted time above capacity: {_status_h} h {_status_m:02d} min (cumulative)."
+                            _status_action = "Consider managed or staggered charging and review grid capacity before increasing demand."
+                        elif _status_peak >= 0.8 * _cap:
+                            _status_title = "Approaching grid capacity"
+                            _status_colour, _status_bg = "#854D0E", "#FFF4D6"
+                            _status_detail = f"The scenario reaches at least 80% of grid capacity. Remaining peak headroom: {_status_headroom:.2f} kW ({_status_spare:.1f}%). No intervals are predicted above capacity."
+                            _status_action = "Monitor peak demand and consider staggering charging before further growth."
                         else:
-                            st.success(_risk)
-                        st.caption("A load cap is a hypothetical operational constraint, not proof that the depot can enforce it. Suppressed charging energy may need to be delivered later or elsewhere." + (" A borrowed LSTM has not been validated on this depot." if not _native else ""))
-                        st.caption(f"Model assigned to {_depot}. These are scenario estimates, not validated model-performance results." if _native else f"Transfer model: {_source} → {_depot}. These are scenario estimates, not validated {_depot} model-performance results. "
-                                   "Validate the borrowed model on this depot before operational decisions.")
+                            _status_title = "Within grid capacity"
+                            _status_colour, _status_bg = "#166534", "#E7F6ED"
+                            _status_detail = f"The scenario remains within grid capacity, with {_status_headroom:.2f} kW ({_status_spare:.1f}%) of peak capacity available. No capacity exceedance is predicted."
+                            _status_action = "Continue monitoring demand as fleet charging requirements increase."
+                        _status_note = "Planning estimates, not measured demand."
+                        if _cap_enabled:
+                            _status_note += " Charging energy restricted by the load cap may need to be delivered later or elsewhere."
+                        if not _native:
+                            _status_note += " The borrowed model has not been validated for this depot."
+                        _capacity_status_frame(f'''<div style="box-sizing:border-box;background:{_status_bg};border:1px solid {_status_colour};border-left:6px solid {_status_colour};border-radius:14px;padding:18px;font-family:Arial,sans-serif;color:{_status_colour};line-height:1.5">
+                        <div style="font-size:22px;font-weight:750">{_status_title}</div>
+                        <div style="margin:8px 0">Scenario peak: <b>{_status_peak:.2f} kW</b> &nbsp;·&nbsp; Grid capacity: <b>{_cap:.2f} kW</b></div>
+                        <div>{_status_detail}</div>
+                        <div style="margin-top:10px"><b>Recommended action:</b> {_status_action}</div>
+                        <div style="font-size:13px;margin-top:8px">{_status_note}</div></div>''', height=290 if (_cap_enabled or not _native) else 240, scrolling=True)
                     else:
                         st.info("Generate a baseline forecast to view the growth scenario." if _native else "Select a source model and generate a forecast to view the growth scenario.")
                     st.stop()
