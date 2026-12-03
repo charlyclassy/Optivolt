@@ -4163,7 +4163,19 @@ try:
                       color:#FFFFFF !important;
                       -webkit-text-fill-color:#FFFFFF !important;
                     }
-                    .st-key-ov_registered_growth [data-testid="stTooltipIcon"] svg,
+                    .st-key-ov_registered_growth [data-testid="stSlider"],
+.st-key-ov_registered_growth [data-testid="stSlider"] div,
+.st-key-ov_registered_growth [data-testid="stSlider"] span,
+.st-key-ov_registered_growth [data-testid="stSlider"] [role="slider"],
+.st-key-ov_registered_growth [data-testid="stSlider"] [role="slider"] *,
+.st-key-ov_registered_growth [data-testid="stSlider"] [data-testid="stThumbValue"] *,
+.st-key-ov_registered_flexibility [data-testid="stSlider"],
+.st-key-ov_registered_flexibility [data-testid="stSlider"] div,
+.st-key-ov_registered_flexibility [data-testid="stSlider"] span,
+.st-key-ov_registered_flexibility [data-testid="stSlider"] [role="slider"],
+.st-key-ov_registered_flexibility [data-testid="stSlider"] [role="slider"] *,
+.st-key-ov_registered_flexibility [data-testid="stSlider"] [data-testid="stThumbValue"] * { color:#FFFFFF !important; -webkit-text-fill-color:#FFFFFF !important; opacity:1 !important; --text-color:#FFFFFF !important; }
+.st-key-ov_registered_growth [data-testid="stTooltipIcon"] svg,
                     .st-key-ov_registered_flexibility [data-testid="stTooltipIcon"] svg,
                     .st-key-ov_registered_growth [data-testid="stWidgetLabel"] svg,
                     .st-key-ov_registered_flexibility [data-testid="stWidgetLabel"] svg {
@@ -6877,7 +6889,19 @@ elif nav_selection == "🚗 Scenario Analysis":
     .st-key-ov_planning_flexibility [data-testid="stSlider"] [data-baseweb="slider"] * {
       --text-color:#FFFFFF;
     }
-    .st-key-ov_planning_growth [data-testid="stTooltipIcon"] svg,
+    .st-key-ov_planning_growth [data-testid="stSlider"],
+.st-key-ov_planning_growth [data-testid="stSlider"] div,
+.st-key-ov_planning_growth [data-testid="stSlider"] span,
+.st-key-ov_planning_growth [data-testid="stSlider"] [role="slider"],
+.st-key-ov_planning_growth [data-testid="stSlider"] [role="slider"] *,
+.st-key-ov_planning_growth [data-testid="stSlider"] [data-testid="stThumbValue"] *,
+.st-key-ov_planning_flexibility [data-testid="stSlider"],
+.st-key-ov_planning_flexibility [data-testid="stSlider"] div,
+.st-key-ov_planning_flexibility [data-testid="stSlider"] span,
+.st-key-ov_planning_flexibility [data-testid="stSlider"] [role="slider"],
+.st-key-ov_planning_flexibility [data-testid="stSlider"] [role="slider"] *,
+.st-key-ov_planning_flexibility [data-testid="stSlider"] [data-testid="stThumbValue"] * { color:#FFFFFF !important; -webkit-text-fill-color:#FFFFFF !important; opacity:1 !important; --text-color:#FFFFFF !important; }
+.st-key-ov_planning_growth [data-testid="stTooltipIcon"] svg,
     .st-key-ov_planning_flexibility [data-testid="stTooltipIcon"] svg,
     .st-key-ov_planning_growth [data-testid="stWidgetLabel"] svg,
     .st-key-ov_planning_flexibility [data-testid="stWidgetLabel"] svg {
