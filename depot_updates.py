@@ -1008,44 +1008,55 @@ def render_upload(default_mode=None, embedded=False, selected=None):
                     st.caption('Technical compatibility is not model approval. Evaluate accuracy against a previous-day baseline and assess multi-day forecasting separately before activation.')
                 st.markdown('#### Step 4 — Train a new model using the uploaded observations')
                 st.caption('Choose this option to train a separate model from the uploaded/merged data. Your active model stays unchanged until you explicitly activate the new version.')
-                minimum_rows = st.slider('Minimum eligible training observations', min_value=1000, max_value=200000,
-                                         value=1000, step=1000, key='optivolt_minimum_training_rows',
-                                         help='Applies to eligible training targets after the 70/15/15 split and 96-reading windows.')
-                readiness=training_readiness(merged, minimum_rows)
-                st.markdown('**Training dataset eligibility**')
-                with st.container(key='ov_training_readiness_metrics'):
-                    r1,r2,r3,r4=st.columns(4)
-                    r1.metric('Valid 15-minute rows',f"{readiness['valid_rows']:,}")
-                    r2.metric('Eligible training rows',f"{readiness['train_rows']:,} / {minimum_rows:,}")
-                    r3.metric('Validation targets',f"{readiness['validation_rows']:,}")
-                    r4.metric('Held-out test targets',f"{readiness['test_rows']:,}")
-                st.progress(min(readiness['train_rows']/minimum_rows,1.0),
-                            text=f"Training observations: {readiness['train_rows']:,} of {minimum_rows:,} minimum")
-                st.caption('Chronological split: 70% training, 15% validation, 15% held-out test. '
-                           'The 96-reading LSTM input windows remain unchanged. '
-                           f'At least {minimum_rows:,} eligible training targets are required. '
-                           'Uploading data never retrains the saved model.')
-                if readiness['ready']:
-                    st.success('PASS — Enough eligible training observations to train a new LSTM.')
+                training_model = st.radio(
+                    'Select forecasting model to train',
+                    ['LSTM 1 — Short-term forecasting', 'LSTM 2 — Long-term forecasting', 'Train both models'],
+                    key=f'training_model_family_{_slug(name)}',
+                    help='LSTM 1 predicts the next 15-minute reading. LSTM 2 uses a separate direct 30-day architecture.')
+                short_training_selected = training_model.startswith('LSTM 1')
+                if not short_training_selected:
+                    st.warning('Long-term training is not yet implemented in this application. Existing saved LSTM 2 models remain available for forecasting. Select LSTM 1 to train a new candidate.')
                 else:
-                    st.warning(f"NOT READY — {max(0,minimum_rows-readiness['train_rows']):,} more eligible training observations needed. "
-                               'Upload additional continuous 15-minute readings. Validation and test each require at least 96 targets.')
-                    if readiness['detail']: st.caption(readiness['detail'])
-                epochs=st.number_input('Maximum training epochs',min_value=1,max_value=60,value=8,step=1)
-                confirm=st.checkbox('I want to train a new model and preserve all existing versions')
-                if st.button('Train new LSTM model',disabled=(not confirm or not readiness['ready']),type='primary'):
-                    if not readiness['ready']:
-                        st.error(f'At least {minimum_rows:,} eligible training observations are required.')
+                    st.caption('Short-term LSTM · 96 historical readings · next 15-minute target · chronological 70/15/15 split.')
+                if short_training_selected:
+                    minimum_rows = st.slider('Minimum eligible training observations', min_value=1000, max_value=200000,
+                                             value=1000, step=1000, key='optivolt_minimum_training_rows',
+                                             help='Applies to eligible training targets after the 70/15/15 split and 96-reading windows.')
+                    readiness=training_readiness(merged, minimum_rows)
+                    st.markdown('**Training dataset eligibility**')
+                    with st.container(key='ov_training_readiness_metrics'):
+                        r1,r2,r3,r4=st.columns(4)
+                        r1.metric('Valid 15-minute rows',f"{readiness['valid_rows']:,}")
+                        r2.metric('Eligible training rows',f"{readiness['train_rows']:,} / {minimum_rows:,}")
+                        r3.metric('Validation targets',f"{readiness['validation_rows']:,}")
+                        r4.metric('Held-out test targets',f"{readiness['test_rows']:,}")
+                    st.progress(min(readiness['train_rows']/minimum_rows,1.0),
+                                text=f"Training observations: {readiness['train_rows']:,} of {minimum_rows:,} minimum")
+                    st.caption('Chronological split: 70% training, 15% validation, 15% held-out test. '
+                               'The 96-reading LSTM input windows remain unchanged. '
+                               f'At least {minimum_rows:,} eligible training targets are required. '
+                               'Uploading data never retrains the saved model.')
+                    if readiness['ready']:
+                        st.success('PASS — Enough eligible training observations to train a new LSTM.')
                     else:
-                        status=st.empty()
-                        bar=st.progress(0,text='Stage 1/6 · Preparing training data')
-                        with st.spinner('Training and evaluating the new LSTM'):
-                            result=train_candidate(name,merged,capacity,int(epochs),bar,status=status,minimum_training_rows=minimum_rows)
-                        save_data(name,merged,capacity)
-                        st.session_state[f'candidate_{_slug(name)}']=result
-                        st.success(f"New model {result['version'].upper()} saved successfully. It is NOT active yet.")
+                        st.warning(f"NOT READY — {max(0,minimum_rows-readiness['train_rows']):,} more eligible training observations needed. "
+                                   'Upload additional continuous 15-minute readings. Validation and test each require at least 96 targets.')
+                        if readiness['detail']: st.caption(readiness['detail'])
+                    epochs=st.number_input('Maximum training epochs',min_value=1,max_value=60,value=8,step=1)
+                    confirm=st.checkbox('I want to train a new model and preserve all existing versions')
+                    if st.button('Train new LSTM model',disabled=(not short_training_selected or not confirm or not readiness['ready']),type='primary'):
+                        if not readiness['ready']:
+                            st.error(f'At least {minimum_rows:,} eligible training observations are required.')
+                        else:
+                            status=st.empty()
+                            bar=st.progress(0,text='Stage 1/6 · Preparing training data')
+                            with st.spinner('Training and evaluating the new LSTM'):
+                                result=train_candidate(name,merged,capacity,int(epochs),bar,status=status,minimum_training_rows=minimum_rows)
+                            save_data(name,merged,capacity)
+                            st.session_state[f'candidate_{_slug(name)}']=result
+                            st.success(f"New model {result['version'].upper()} saved successfully. It is NOT active yet.")
                 new_model=st.session_state.get(f'candidate_{_slug(name)}')
-                if new_model:
+                if new_model and short_training_selected:
                     st.markdown(f"#### New model {new_model['version'].upper()} — held-out evaluation")
                     rows=[]
                     if new_model.get('previous_active_metrics'):

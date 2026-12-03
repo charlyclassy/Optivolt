@@ -159,6 +159,9 @@ def active_paths(name):
         folder=depot_dir(name)/'versions'/v
         m,s=folder/'model.keras',folder/'scalers.npz'
         if m.is_file() and s.is_file(): return m,s
+        return m,s  # Never silently substitute another version.
+    if name not in BUILTIN:
+        return depot_dir(name)/'not_activated'/'model.keras', depot_dir(name)/'not_activated'/'scalers.npz'
     return original_artifacts(name)
 
 def data_path(name):
@@ -226,16 +229,20 @@ def preprocessing_audit(raw):
     gaps = regular.index.to_series().diff().dropna()
     missing_slots = int(sum(max(0, int(delta / step) - 1) for delta in gaps if delta > step))
     off_grid = int((cleaned.timestamp != cleaned.timestamp.dt.floor('15min')).sum())
+    # Describe the operations actually performed on the audit's model series.
+    time_n = int(invalid_time.sum())
+    demand_n = int(invalid_demand.sum())
+    negative_n = int(negative.sum())
     return [
-        {'Step':'1. Read uploaded file','Result':f'{len(df):,} raw rows','Action':'Identify timestamp and demand columns'},
-        {'Step':'2. Validate timestamps','Result':f'{int(invalid_time.sum()):,} invalid','Action':'Remove invalid or missing timestamps'},
-        {'Step':'3. Validate demand values','Result':f'{int(invalid_demand.sum()):,} invalid','Action':'Remove missing, nonnumeric or infinite values'},
-        {'Step':'4. Validate demand range','Result':f'{int(negative.sum()):,} negative','Action':'Remove negative kW readings'},
-        {'Step':'5. Resolve duplicate timestamps','Result':f'{duplicates:,} duplicates','Action':'Keep last valid reading per exact timestamp'},
-        {'Step':'6. Sort observations','Result':f'{len(cleaned):,} cleaned rows','Action':'Order chronologically'},
-        {'Step':'7. Align 15-minute slots','Result':f'{off_grid:,} off-grid; {collided_slots:,} slot overlaps','Action':'Floor timestamps to 15-minute boundaries; average same-slot values'},
-        {'Step':'8. Check continuity','Result':f'{missing_slots:,} missing 15-minute slots','Action':'Do not invent/interpolate missing readings; exclude windows spanning gaps'},
-        {'Step':'9. Prepare model series','Result':f'{len(regular):,} usable time slots','Action':'Use chronological 70/15/15 split; training-only standardization'},
+        {'Step':'1. Read uploaded file','Result':f'{len(df):,} raw rows','Action Performed':f'Loaded {len(df):,} readings and identified timestamp and demand columns.'},
+        {'Step':'2. Validate timestamps','Result':f'{time_n:,} invalid','Action Performed':f'Identified and excluded {time_n:,} readings with invalid or missing timestamps.' if time_n else 'Validated all timestamps; none were invalid or missing.'},
+        {'Step':'3. Validate demand values','Result':f'{demand_n:,} invalid','Action Performed':f'Identified and excluded {demand_n:,} readings with missing, nonnumeric or infinite demand.' if demand_n else 'Validated all demand values; none were missing, nonnumeric or infinite.'},
+        {'Step':'4. Validate demand range','Result':f'{negative_n:,} negative','Action Performed':f'Identified and excluded {negative_n:,} negative demand readings.' if negative_n else 'No negative demand readings were detected.'},
+        {'Step':'5. Resolve duplicate timestamps','Result':f'{duplicates:,} duplicates','Action Performed':f'Removed {duplicates:,} duplicate readings; retained the last valid reading per timestamp.' if duplicates else 'No duplicate timestamps were detected among valid readings.'},
+        {'Step':'6. Sort observations','Result':f'{len(cleaned):,} cleaned rows','Action Performed':f'Sorted {len(cleaned):,} cleaned readings chronologically.'},
+        {'Step':'7. Align 15-minute slots','Result':f'{off_grid:,} off-grid; {collided_slots:,} slot overlaps','Action Performed':('In the audit model series: ' + (f'Aligned {off_grid:,} off-grid timestamps to 15-minute boundaries. ' if off_grid else 'All timestamps were already aligned. ') + (f'Consolidated {collided_slots:,} excess same-slot readings by averaging.' if collided_slots else 'No slot overlaps were detected.'))},
+        {'Step':'8. Check continuity','Result':f'{missing_slots:,} missing 15-minute slots','Action Performed':f'Identified {missing_slots:,} missing intervals and preserved gaps without interpolation.' if missing_slots else 'Checked continuity; no missing 15-minute intervals were detected.'},
+        {'Step':'9. Prepare model series','Result':f'{len(regular):,} usable time slots','Action Performed':f'Prepared {len(regular):,} usable time slots in the audit model series. Splitting and scaling are separate model-training steps.'},
     ]
 
 
@@ -499,7 +506,7 @@ def train_candidate(name,merged,capacity,epochs,progress,batch_size=128,learning
 def activate(name,version):
     if version!='original':
         p=depot_dir(name)/'versions'/version
-        if not (p/'model.keras').exists() or not (p/'scalers.npz').exists():raise ValueError('Candidate files not found')
+        if version not in available_versions(name): raise ValueError('Candidate files not found or depot ownership could not be verified.')
     elif name not in BUILTIN:raise ValueError('A new depot has no bundled original model.')
     d=registry();record=d.get(name,{})
     record['active']=version;record['activated_at']=_utc();d[name]=record
@@ -508,7 +515,14 @@ def activate(name,version):
 def available_versions(name):
     result=['original'] if name in BUILTIN else []
     folder=depot_dir(name)/'versions'
-    if folder.exists(): result += sorted((p.name for p in folder.iterdir() if p.is_dir() and (p/'model.keras').exists()),reverse=True)
+    if folder.exists():
+        for p in sorted(folder.iterdir(), reverse=True):
+            if not p.is_dir() or not (p/'model.keras').is_file() or not (p/'scalers.npz').is_file(): continue
+            try:
+                meta=json.loads((p/'metadata.json').read_text(encoding='utf-8'))
+                if meta.get('depot') == name and meta.get('version') == p.name: result.append(p.name)
+            except (OSError, ValueError):
+                continue
     return result
 
 def version_export(name,version):
@@ -527,7 +541,19 @@ def _compatibility_report(model_name, uploaded):
     """Show explicit data and model checks before allowing evaluation."""
     checks=[]
     def add(item, ok, detail):
-        checks.append({'Compatibility criterion':item,'Result':'PASS' if ok else 'FAIL','Details':detail})
+        actions = {
+            'Required data columns': 'Upload a file containing timestamp and demand_kw columns.',
+            'Valid timestamps and non-negative demand': 'Clean invalid timestamps and demand values before evaluation.',
+            '15-minute timestamp alignment': 'Apply timestamp corrections and revalidate.',
+            'No duplicate timestamps': 'Resolve duplicate timestamps before evaluation.',
+            'Continuous 96-step input and target': 'Upload more continuous 15-minute observations; do not fill gaps artificially.',
+            'Saved model and scaler files': 'Select another saved model or restore its missing artifacts.',
+            'LSTM input shape': 'Select a model with a 96-step, single-feature input.',
+            'Scaler parameters': 'Select another model or restore valid matching scaler files.',
+            'Model loading': 'Select another saved model or inspect its model and scaler files.',
+        }
+        checks.append({'Compatibility criterion':item,'Result':'PASS' if ok else 'FAIL','Details':detail,
+                       'Recommended Action':'No action required.' if ok else actions.get(item,'Review the failed check.')})
     required={'timestamp','demand_kw'}
     schema=required.issubset(uploaded.columns)
     add('Required data columns',schema,'timestamp and demand_kw required')
@@ -537,8 +563,9 @@ def _compatibility_report(model_name, uploaded):
     values=pd.to_numeric(uploaded.demand_kw,errors='coerce')
     valid=timestamps.notna() & values.notna() & np.isfinite(values) & (values>=0)
     add('Valid timestamps and non-negative demand',bool(valid.all()),f'{int(valid.sum()):,} of {len(uploaded):,} valid rows')
-    aligned=bool(((timestamps.dropna().dt.minute % 15)==0).all() and (timestamps.dropna().dt.second==0).all())
-    add('15-minute timestamp alignment',aligned,'All timestamps must fall on a 15-minute boundary')
+    off_grid=int((timestamps.dropna()!=timestamps.dropna().dt.floor('15min')).sum())
+    aligned=off_grid==0
+    add('15-minute timestamp alignment',aligned,'All timestamps are aligned to 15-minute boundaries.' if aligned else f'{off_grid:,} timestamps are outside 15-minute boundaries.')
     duplicate=bool(timestamps.dropna().duplicated().any())
     add('No duplicate timestamps',not duplicate,'Duplicate readings must be resolved before evaluation' if duplicate else 'No duplicates detected')
     try:
@@ -594,7 +621,7 @@ def render_setup(selected=None):
     with tab_data:
         st.markdown('### Upload, validate and train')
         st.caption('Upload 15-minute demand data, inspect validation results, evaluate a saved model or explicitly train a new candidate. Training progress appears here; uploading alone never retrains the model.')
-        render_upload(embedded=True)
+        render_upload(embedded=True, selected=selected)
     with tab_config:
         _render_capacity_setup(selected)
 
@@ -609,17 +636,12 @@ def _render_capacity_setup(selected=None):
     info=registry().get(name,{})
     overrides=st.session_state.get('depot_threshold_overrides',{})
     ov=overrides.get(name,{})
-    cap, configured_warning = configured_thresholds(name)
+    cap=float(info.get('capacity_kw',ov.get('capacity_kw',BUILTIN.get(name,17.))))
     cap_value=st.number_input('Grid capacity (kW)',min_value=0.1,value=cap,step=1.,key=f'cfg_cap_{_slug(name)}')
-    warning=st.number_input('Warning threshold (kW)',min_value=0.,value=configured_warning,step=1.,key=f'cfg_warn_{_slug(name)}')
+    warning=st.number_input('Warning threshold (kW)',min_value=0.,value=float(ov.get('warning_kw',info.get('warning_kw',round(cap*.8,1)))),step=1.,key=f'cfg_warn_{_slug(name)}')
     if st.button('Save depot configuration',type='primary'):
         if warning>cap_value:st.error('Warning threshold cannot exceed grid capacity.')
         else:
-            try:
-                save_configured_thresholds(name, cap_value, warning)
-            except (OSError, ValueError) as exc:
-                st.error(f'Unable to save depot configuration: {exc}')
-                return
             overrides=dict(overrides);overrides[name]={'capacity_kw':cap_value,'warning_kw':warning}
             st.session_state['depot_threshold_overrides']=overrides
             reg=registry()
@@ -629,7 +651,7 @@ def _render_capacity_setup(selected=None):
             st.session_state['warn_threshold']=warning
             st.success(f'Saved grid capacity for {name} in this deployment.')
 
-def render_upload(default_mode=None, embedded=False):
+def render_upload(default_mode=None, embedded=False, selected=None):
     if not embedded:
         st.title('Upload & Update Depot Data')
     if not embedded:
@@ -727,7 +749,7 @@ def render_upload(default_mode=None, embedded=False):
         -webkit-text-fill-color: #112B4A !important;
     }
     /* Metrics elsewhere in Depot Setup: prevent white-on-light cards. */
-    div[class*="st-key-ov_depot_card_"] div[data-testid="stMetric"] {
+    div[data-testid="stMetric"] {
         background: #17365D !important;
         background-image: none !important;
         border: 1px solid #3478F6 !important;
@@ -735,12 +757,12 @@ def render_upload(default_mode=None, embedded=False):
         border-radius: 16px !important;
         padding: 16px 18px !important;
     }
-    div[class*="st-key-ov_depot_card_"] div[data-testid="stMetric"] [data-testid="stMetricLabel"],
-    div[class*="st-key-ov_depot_card_"] div[data-testid="stMetric"] [data-testid="stMetricLabel"] *,
-    div[class*="st-key-ov_depot_card_"] div[data-testid="stMetric"] [data-testid="stMetricValue"],
-    div[class*="st-key-ov_depot_card_"] div[data-testid="stMetric"] [data-testid="stMetricValue"] *,
-    div[class*="st-key-ov_depot_card_"] div[data-testid="stMetric"] [data-testid="stMetricDelta"],
-    div[class*="st-key-ov_depot_card_"] div[data-testid="stMetric"] [data-testid="stMetricDelta"] * {
+    div[data-testid="stMetric"] [data-testid="stMetricLabel"],
+    div[data-testid="stMetric"] [data-testid="stMetricLabel"] *,
+    div[data-testid="stMetric"] [data-testid="stMetricValue"],
+    div[data-testid="stMetric"] [data-testid="stMetricValue"] *,
+    div[data-testid="stMetric"] [data-testid="stMetricDelta"],
+    div[data-testid="stMetric"] [data-testid="stMetricDelta"] * {
         color: #FFFFFF !important;
         -webkit-text-fill-color: #FFFFFF !important;
         opacity: 1 !important;
@@ -852,13 +874,19 @@ def render_upload(default_mode=None, embedded=False):
             if not names:
                 st.info('No depots available. Add a new depot or restore an archived one.')
                 return
+            preferred = selected if selected in names else st.session_state.get('optivolt_portfolio_selection')
+            if preferred in names and st.session_state.get('_ov_upload_sidebar_seen') != preferred:
+                st.session_state['update_existing_name'] = preferred
+            st.session_state['_ov_upload_sidebar_seen'] = preferred
+            if st.session_state.get('update_existing_name') not in names:
+                st.session_state['update_existing_name'] = preferred if preferred in names else names[0]
             name=st.selectbox('Existing depot',names,key='update_existing_name')
         else:
             name=st.text_input('New depot name',key='new_depot_name').strip()
             if name in names: st.warning('This depot exists. Choose Update existing depot.')
         if not name:return
         info=registry().get(name,{})
-        capacity=st.number_input('Grid capacity (kW)',min_value=.1,value=float(info.get('capacity_kw',BUILTIN.get(name,17.))),step=1.)
+        capacity=st.number_input('Grid capacity (kW)',min_value=.1,value=float(info.get('capacity_kw',BUILTIN.get(name,17.))),step=1.,key=f'update_capacity_{_slug(name)}')
     with st.container(key="ov_depot_card_upload"):
         st.markdown('#### Step 2 — Upload and validate observations')
         file=st.file_uploader('Upload 15-minute demand observations (CSV or Excel)',type=['csv','xlsx'],key='model_update_file')
@@ -922,9 +950,35 @@ def render_upload(default_mode=None, embedded=False):
                 st.caption('Bexleyheath is the default reference model. You can select any of the nine UKPN demonstration models. Model compatibility is verified against the uploaded observations before evaluation.')
                 model_names=list(BUILTIN)
                 chosen_model=st.selectbox('Saved LSTM model to evaluate',model_names,index=model_names.index('Bexleyheath'),key='compat_model_selection')
-                compatible,checks=_compatibility_report(chosen_model,incoming)
+                correction_key=f'compat_alignment_{_slug(name)}'
+                upload_hash=hashlib.sha256(blob).hexdigest()
+                corrected=st.session_state.get(correction_key)==upload_hash
+                evaluation_data=_regular(incoming).rename('demand_kw').reset_index() if corrected else incoming
+                compatible,checks=_compatibility_report(chosen_model,evaluation_data)
                 st.markdown('**Compatibility criteria — results**')
                 st.dataframe(pd.DataFrame(checks),hide_index=True,use_container_width=True)
+                failed=[row for row in checks if row['Result']=='FAIL']
+                if failed:
+                    with st.container(border=True):
+                        st.markdown('**Compatibility issues detected**')
+                        st.write(f'{len(checks)-len(failed)} of {len(checks)} checks passed; {len(failed)} failed.')
+                        for row in failed:
+                            st.write(row['Compatibility criterion'] + ': ' + row['Recommended Action'])
+                        if any(row['Compatibility criterion']=='15-minute timestamp alignment' for row in failed):
+                            st.caption('Align timestamps by flooring to 15-minute boundaries and averaging overlapping readings. Missing intervals are preserved. This corrects the evaluation dataset only; saved depot data and model weights are unchanged.')
+                            if st.button('Apply Corrections & Revalidate',key='apply_compat_alignment',type='primary'):
+                                st.session_state[correction_key]=upload_hash
+                                st.session_state.pop(f'eval_{_slug(name)}',None)
+                                st.rerun()
+                if corrected:
+                    with st.container(border=True):
+                        st.markdown('**Timestamp corrections applied**')
+                        st.write(f'{len(incoming):,} cleaned readings → {len(evaluation_data):,} aligned time slots. {len(incoming)-len(evaluation_data):,} overlapping readings consolidated. Missing intervals were not filled.')
+                        if compatible:
+                            st.success(f'Compatibility issues resolved — all {len(checks)} checks passed.')
+                        else:
+                            st.warning('Timestamp corrections applied; remaining failed checks must be resolved before evaluation.')
+                        st.caption('Corrections apply to the evaluation dataset only. Original upload, saved observations and model weights remain unchanged.')
                 if compatible:
                     st.success(f'PASS — {chosen_model} model is technically compatible with the uploaded data. You can evaluate its predictive accuracy below.')
                     if chosen_model != name:
@@ -934,10 +988,10 @@ def render_upload(default_mode=None, embedded=False):
                 selected_metrics = _selected_metric_columns()
                 if st.button(f'Evaluate {chosen_model} model on uploaded data',disabled=not compatible,key='evaluate_uploaded_model'):
                     with st.spinner(f'Evaluating {chosen_model} saved LSTM on continuous 96-reading input windows'):
-                        result, baseline, matched = _evaluate_with_baseline(chosen_model,incoming,capacity)
-                    st.session_state[f'eval_{_slug(name)}']={'hash':hashlib.sha256(blob).hexdigest(),'model':chosen_model,'scores':result,'baseline':baseline,'matched':matched}
+                        result, baseline, matched = _evaluate_with_baseline(chosen_model,evaluation_data,capacity)
+                    st.session_state[f'eval_{_slug(name)}']={'hash':upload_hash,'corrected':corrected,'model':chosen_model,'scores':result,'baseline':baseline,'matched':matched}
                 evaluated=st.session_state.get(f'eval_{_slug(name)}')
-                if evaluated and evaluated.get('hash')==hashlib.sha256(blob).hexdigest() and evaluated.get('model')==chosen_model:
+                if evaluated and evaluated.get('hash')==upload_hash and evaluated.get('corrected',False)==corrected and evaluated.get('model')==chosen_model:
                     st.markdown(f'**Evaluation results — {chosen_model} saved LSTM**')
                     st.dataframe(pd.DataFrame([{k:evaluated['scores'].get(k) for k in selected_metrics} | {'Observations':evaluated['scores'].get('Observations')}]),hide_index=True,use_container_width=True)
                     if evaluated.get('baseline') and evaluated.get('matched'):
@@ -1016,14 +1070,21 @@ def render_upload(default_mode=None, embedded=False):
     with st.container(key="ov_depot_card_models"):
         st.markdown('#### Model version control')
         versions=available_versions(name)
-        active=info.get('active','original')
-        st.write(f'Active model: **{_version_label(active)}**')
+        active=registry().get(name,{}).get('active','original')
+        active_ok=active in versions and all(p.is_file() for p in active_paths(name))
+        active_label=_version_label(active) if active_ok else 'Not activated / files unavailable'
+        st.markdown(f'**Selected depot: {name}**')
+        st.write(f'Active model: **{active_label}**')
+        if not active_ok and versions:
+            st.warning('A saved model is available. Select and activate it to enable forecasting and planning.')
         if versions:
-            choice=st.selectbox('Choose model version',versions,format_func=_version_label,key=f'activate_version_{_slug(name)}')
-            if st.button('Activate selected version',disabled=choice==active):
-                activate(name,choice)
-                st.success(f'Activated {choice}. Previous models remain saved.')
-                st.rerun()
+            choice=st.selectbox('Choose model version',versions,index=versions.index(active) if active in versions else 0,format_func=_version_label,key=f'activate_version_{_slug(name)}')
+            if st.button(f'Activate {_version_label(choice)} for {name}',disabled=choice==active and active_ok,type='primary',key=f'activate_action_{_slug(name)}'):
+                try:
+                    activate(name,choice)
+                    st.rerun()
+                except (ValueError,OSError) as exc:
+                    st.error(f'Activation failed: {exc}')
             if st.button('Keep current active version'):
                 st.info('No changes made to the active model.')
             # Building a ZIP on every widget interaction made the upload page slow.
@@ -1037,7 +1098,7 @@ def render_upload(default_mode=None, embedded=False):
                     st.session_state[backup_key]=prepared
             if prepared is not None and prepared.get('version')==version_key:
                 st.download_button('Download selected model and data for permanent backup',
-                                   prepared['bytes'],file_name=f'{_slug(name)}_{choice}_backup.zip',
+                                   prepared['bytes'],file_name=f'{re.sub(r"[^A-Za-z0-9_-]", "_", name)}_{choice}_backup.zip',
                                    mime='application/zip',key=f'download_backup_{_slug(name)}')
         else:
             st.info('New depot has no saved model yet. Upload data and train a new model before activation.')
@@ -1097,17 +1158,19 @@ def _cached_synthetic_forecast(name, model_rev, data_rev, start_date, growth_pct
 
 
 
-def _sixty_day_profile(name, target_times, growth_pct=0):
+def _sixty_day_profile(name, target_times, growth_pct=0, forecast_hours=720):
     """Historical weekly quarter-hour profile, using up to the latest 60 full days.
 
     This is a statistical planning profile, not an LSTM trained with 5,760 inputs.
     """
     historical = _regular(observations(name)).sort_index()
     last = historical.index[-1]
+    required_days = 14 if forecast_hours <= 168 else 28 if forecast_hours <= 336 else 60
     cutoff = last - pd.Timedelta(days=60)
     recent = historical.loc[historical.index > cutoff].dropna()
-    if recent.empty or (recent.index[-1] - recent.index[0]) < pd.Timedelta(days=59):
-        raise ValueError('A 30-day planning forecast needs approximately 60 days of historical 15-minute readings. Upload more depot data.')
+    if (recent.empty or (recent.index[-1] - recent.index[0]) < pd.Timedelta(days=required_days-1)
+            or len(recent) < (required_days-1)*96):
+        raise ValueError(f'A {forecast_hours // 24}-day hybrid planning forecast needs approximately {required_days} days of historical 15-minute readings. Upload more depot data.')
     # A weekday/quarter-hour profile retains weekly charging patterns.
     keys = pd.MultiIndex.from_arrays(
         [recent.index.dayofweek, recent.index.hour * 4 + recent.index.minute // 15]
@@ -1138,8 +1201,8 @@ def _cached_extended_forecast(name, model_rev, data_rev, hours, start_date=None,
         return hist, short
     future_index = pd.date_range(short.index[-1] + pd.Timedelta(minutes=15),
                                  periods=remaining, freq='15min')
-    profile = _sixty_day_profile(name, future_index, growth_pct if start_date is not None else 0)
-    extended = pd.Series(profile, index=future_index, name='60-day historical demand profile (kW)')
+    profile = _sixty_day_profile(name, future_index, growth_pct if start_date is not None else 0, forecast_hours=int(hours))
+    extended = pd.Series(profile, index=future_index, name='Historical demand profile (kW)')
     return hist, pd.concat([short, extended])
 
 
@@ -1151,6 +1214,14 @@ def render_fast_forecast(name):
     import plotly.graph_objects as go
     from datetime import date, timedelta
     st.markdown('''<style>
+    /* Local contrast overrides for the two forecast explanation headers. */
+    section[data-testid="stMain"] :is(.st-key-ov_forecast_methods_contrast,.st-key-ov_forecast_date_contrast) [data-testid="stExpander"] summary:is(summary,#ov-contrast-override) {
+        background:#edf3fa!important;color:#17365d!important;-webkit-text-fill-color:#17365d!important;
+    }
+    section[data-testid="stMain"] :is(.st-key-ov_forecast_methods_contrast,.st-key-ov_forecast_date_contrast) [data-testid="stExpander"] summary:is(summary,#ov-contrast-override) * {
+        color:#17365d!important;-webkit-text-fill-color:#17365d!important;
+    }
+    section[data-testid="stMain"] :is(.st-key-ov_forecast_methods_contrast,.st-key-ov_forecast_date_contrast) [data-testid="stExpander"] summary:is(summary,#ov-contrast-override) svg {fill:currentColor!important;}
     /* Compact, high-contrast styling for the demand forecasting page. */
     div[data-testid="stAppViewContainer"] {background: linear-gradient(160deg,#F1F6FF 0%,#F8FAFF 55%,#EDF9F7 100%);}
     div[data-testid="stAppViewContainer"] h1 {color:#12366B !important; letter-spacing:-.03em;}
@@ -1160,11 +1231,8 @@ def render_fast_forecast(name):
     div[data-testid="stVerticalBlock"] {gap:.65rem;}
     div[data-testid="stElementContainer"] {margin-bottom:0 !important;}
     div[data-testid="stAppViewContainer"] [data-testid="stMetric"] {background:linear-gradient(135deg,#E6F1FF,#EFFBFC);border:1px solid #B9D5F6;border-top:4px solid #2563EB;border-radius:14px;padding:14px 16px;}
-    .st-key-ov_forecast_capacity [data-testid="stMetric"] {background:linear-gradient(145deg,#FBFDFF,#EEF4FC) !important;}
-    .st-key-ov_forecast_capacity [data-testid="stMetricLabel"],
-    .st-key-ov_forecast_capacity [data-testid="stMetricLabel"] * {color:#334155 !important;-webkit-text-fill-color:#334155 !important;opacity:1 !important;}
-    .st-key-ov_forecast_capacity [data-testid="stMetricValue"],
-    .st-key-ov_forecast_capacity [data-testid="stMetricValue"] * {color:#102E54 !important;-webkit-text-fill-color:#102E54 !important;opacity:1 !important;}
+    div[data-testid="stMetricValue"] {color:#102E54 !important;}
+    div[data-testid="stMetricLabel"] {color:#25466D !important;}
     div[data-testid="stAppViewContainer"] button[kind="primary"] {background:#1857B8;color:white;border-radius:10px;}
     div[data-testid="stDataFrame"] {border:1px solid #B9D5F6;border-radius:10px;}
     .optivolt-summary {background:linear-gradient(100deg,#DDEBFF,#DDF5F1);color:#12385C;
@@ -1219,7 +1287,46 @@ def render_fast_forecast(name):
     </style>''', unsafe_allow_html=True)
     st.markdown('''<div class="ov-hero"><h1><svg viewBox="0 0 24 32" aria-hidden="true"><path d="M13.9 0 1.8 17.2h8.1L7.6 32 22.2 12.4h-8.4L13.9 0z"/></svg><span>Demand Forecast</span></h1><p>Configure demand predictions and grid capacity</p></div>''', unsafe_allow_html=True)
     v = registry().get(name, {})
-    st.markdown(f'<span class="ov-pill">Depot: {name} · Model: {v.get("active", "original")}</span>', unsafe_allow_html=True)
+    display_version = _version_label(v.get("active", "original")) if all(p.is_file() for p in active_paths(name)) else "Not activated / unavailable"
+    st.markdown(f'<span class="ov-pill">Depot: {html.escape(name)} · Model: {html.escape(display_version)}</span>', unsafe_allow_html=True)
+
+    # Registered depots: explain readiness before presenting forecast controls.
+    if name not in BUILTIN:
+        from streamlit.components.v1 import html as readiness_frame
+        source = data_path(name)
+        model_file, scaler_file = active_paths(name)
+        model_ready = model_file.is_file() and scaler_file.is_file()
+        data_ready = False
+        count = 0
+        try:
+            if source is not None and source.is_file():
+                series = _regular(observations(name))
+                count = len(series)
+                if count >= 97:
+                    _windows(series)
+                    data_ready = True
+        except (ValueError, OSError, KeyError, TypeError):
+            pass
+        ready = data_ready and model_ready
+        status = 'Short-term prerequisites available' if ready else 'Model or data preparation required'
+        detail = ('Choose a forecast horizon below. Additional history may be required for extended forecasts.' if ready else
+                  'Open Depot Setup, choose Add / Update Depot Data & Model, select this depot and activate an existing saved model. Train a candidate only if none is available.' if not model_ready else
+                  'Upload or correct historical observations in Depot Setup before forecasting.')
+        rows = [('Historical readings', f'{count:,} regularised readings'),
+                ('Short-term input check', 'Passed' if data_ready else 'Needs attention'),
+                ('Saved LSTM 1 and scaler', 'Available' if model_ready else 'Not available')]
+        cells = ''.join('<div class="tile"><small>'+html.escape(k)+'</small><strong>'+html.escape(val)+'</strong></div>' for k,val in rows)
+        readiness_frame('<!doctype html><html><head><style>body{margin:0;font:15px/1.4 Arial,sans-serif;color:white}.panel{background:#102b4d;border-radius:15px;padding:18px;box-sizing:border-box}h2{color:#91e5dd;margin:0 0 5px;font-size:21px}.tiles{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:9px;margin:12px 0}.tile{background:#214465;padding:12px;border-radius:9px}small,strong{display:block}small{color:#bdebe8}strong{margin-top:5px}p{margin:8px 0 0;color:#e5efff}</style></head><body><div class="panel"><h2>Depot Model Readiness</h2>'+html.escape(str(name))+' · '+html.escape(status)+'<div class="tiles">'+cells+'</div><p>'+html.escape(detail)+'</p></div></body></html>', height=245, scrolling=True)
+        if not ready:
+            if st.button('Go to Depot Setup', type='primary', use_container_width=True, key=f'readiness_setup_{_slug(name)}'):
+                destination = st.session_state.get('_optivolt_pages_by_section', {}).get('🏢 Depots Setup')
+                if destination is not None:
+                    st.switch_page(destination)
+                else:
+                    st.info('Open Depot Setup from the sidebar and select this depot.')
+            st.caption('Forecasting remains unavailable until the required data and model files are present. No model is trained automatically.')
+            st.session_state.pop(f'run_fast_forecast_{_slug(name)}_result', None)
+            return
 
     st.markdown(
         '<div class="ov-section"><strong>⚙️ Forecast settings</strong>'
@@ -1246,9 +1353,8 @@ def render_fast_forecast(name):
             ['Future demand prediction', 'Forecast after latest observations'],
             key=purpose_key,
             horizontal=True,
-            format_func=lambda value: 'Future-date demand forecast' if value == 'Future demand prediction' else 'Forecast from latest recorded demand',
             on_change=_on_purpose_change,
-            help='Choose a future calendar date, or start immediately after the last reading in the depot dataset. Selecting 30 days defaults to the latter; you can change the purpose.',
+            help='A future-date forecast uses historical demand as its input pattern, not measurements from the chosen future date.',
         )
         a, b = st.columns(2)
         with a:
@@ -1256,10 +1362,9 @@ def render_fast_forecast(name):
                                  index=4, format_func=lambda h: f'{h // 24} days' if h >= 168 else f'{h} hours',
                                  key=horizon_key, on_change=_on_horizon_change)
         with b:
-            capacity, warning_threshold = configured_thresholds(name)
-            with st.container(key='ov_forecast_capacity'):
-                st.metric('Grid capacity (kW)', f'{capacity:g}')
-            st.caption(f'Warning threshold: {warning_threshold:g} kW · Edit in Depot Setup.')
+            capacity = st.number_input('Grid capacity (kW)', min_value=.1,
+                                       value=float(v.get('capacity_kw', BUILTIN.get(name, 17.))),
+                                       step=1., key=f'fast_grid_{_slug(name)}')
 
         import long_term_lstm
         long_term_ready = long_term_lstm.model_available(name)
@@ -1308,31 +1413,22 @@ def render_fast_forecast(name):
         _records = load_evidence(name)
     except (OSError, ValueError, KeyError, TypeError):
         _records = []
-    from forecast_outlook_cards import render_reliability, render_outlook
+    from forecast_outlook_cards import render_reliability
     _long = method.startswith('Dedicated')
     _idx = int(_long)
     _base, _risk = (_records[_idx][1], _records[_idx][2]) if len(_records) > _idx else ({}, {})
     _matching = data_path(name) == _builtin_file(name) and (_long or v.get('active', 'original') == 'original')
     render_reliability(_long, _base if _matching else {}, _risk if _matching else {},
                        scenario_selected or (hours > 72 and not _long), hours)
-    with st.expander('Forecast methods and limitations', expanded=False):
-        st.write('LSTM 1 uses recursive predictions up to 72 hours. Extended hybrid forecasts use historical profiles after that. LSTM 2 provides a direct 30-day forecast after the latest observations when available. The hybrid method is not an independently validated long-term LSTM model. These are different evaluation scopes, not a matched comparison.')
-    with st.container(border=True):
+    with st.container(key="ov_forecast_methods_contrast"):
+        with st.expander('Forecast methods and limitations', expanded=False):
+            st.write('LSTM 1 uses recursive predictions up to 72 hours. Extended hybrid forecasts use historical profiles after that. LSTM 2 provides a direct 30-day forecast after the latest observations when available. These are different evaluation scopes, not a matched comparison.')
+    with st.container(border=True, key="ov_forecast_date_contrast"):
         st.markdown('<div class="ov-section"><strong>Forecast configuration</strong><small>Selected depot · prediction date</small></div>', unsafe_allow_html=True)
         st.markdown(f'<div class="ov-period"><strong>Selected depot:</strong> {_html.escape(str(name))} · <strong>Forecast horizon:</strong> {int(hours)} hours</div>', unsafe_allow_html=True)
         scenario = mode.startswith('Future demand prediction')
         future_date = None
         growth_pct = 0
-        if not scenario:
-            try:
-                _latest_slot = _regular(observations(name)).index.max()
-                if pd.notna(_latest_slot):
-                    _next_slot = _latest_slot + pd.Timedelta(minutes=15)
-                    st.caption(f'Latest recorded demand interval: {_latest_slot:%d %b %Y, %H:%M} UTC. Forecast starts: {_next_slot:%d %b %Y, %H:%M} UTC — not necessarily today.')
-            except (OSError, ValueError, TypeError, KeyError):
-                st.caption('The forecast starts after the latest available demand reading. Its date is unavailable until valid observations are loaded.')
-        else:
-            st.caption('Choose a future calendar date. Historical demand patterns provide the forecast input, not measured demand from that future date.')
         if scenario:
             future_date = st.date_input('Prediction start date',
                 value=date.today() + timedelta(days=1), min_value=date.today(),
@@ -1376,7 +1472,7 @@ def render_fast_forecast(name):
     settings_signature = (
         name, int(hours), bool(scenario), str(future_date),
         int(growth_pct) if scenario else None,
-        model_revision(name), dataset_revision(name),
+        float(capacity), model_revision(name), dataset_revision(name),
     )
     with st.container(border=True):
         st.caption('Run the selected forecast using the configured depot and saved model.')
@@ -1423,7 +1519,7 @@ def render_fast_forecast(name):
                 st.caption('**Forecast method: LSTM 2 — Long-term forecast.** '
                            'A 30-day forecast using the saved long-term model.')
             elif hours > 72:
-                st.caption(f'**Forecast method: Hybrid Demand Forecast.** '
+                st.caption(f'**Forecast method: LSTM 1 — Hybrid forecast.** '
                            f'A {hours // 24}-day future-demand simulation using historical depot '
                            'patterns without assumed demand growth.')
             else:
@@ -1443,8 +1539,10 @@ def render_fast_forecast(name):
             _saved_payload = forecast_results_store.save(
                 name, pred, capacity,
                 'LSTM 2 · 30-day forecast' if method.startswith('Dedicated')
-                else ('Hybrid Demand Forecast (LSTM 1 + historical profiles)' if hours > 72
+                else ('LSTM 1 · hybrid forecast' if hours > 72
                       else 'LSTM 1 · short-term forecast'),
+                model_version=('LSTM 2' if method.startswith('Dedicated') else registry().get(name, {}).get('active', 'original')),
+                model_revision=model_revision(name), dataset_revision=dataset_revision(name),
             )
             _saved_again = forecast_results_store.load(name)
             if _saved_again is None or forecast_results_store.forecast_reference(_saved_again) != forecast_results_store.forecast_reference(_saved_payload):
@@ -1459,7 +1557,7 @@ def render_fast_forecast(name):
 
         peak = float(pred.max())
         breaches = pred >= capacity
-        warnings = pred >= warning_threshold
+        warnings = pred >= capacity * 0.8
         energy_kwh = float(pred.sum() * 0.25)
         peak_time = pred.idxmax()
         excess_kw = max(0.0, peak - capacity)
@@ -1475,42 +1573,44 @@ def render_fast_forecast(name):
             def panel(title, message, tone='blue'):
                 st.markdown('**' + title + '**')
                 (st.warning if tone in ('critical', 'warning') else st.info)(message)
-        risk = None
-        try:
-            from historical_risk import historical_risk_profile
-            source = data_path(name)
-            raw = _read_csv(str(source), source.stat().st_mtime_ns, source.stat().st_size)
-            if 'observed' in raw.columns:
-                raw = raw.loc[pd.to_numeric(raw['observed'], errors='coerce').eq(1)]
-            risk = historical_risk_profile(_normalise(raw), pred.index, capacity)
-        except Exception:
-            pass
-        actual_method = ('LSTM 2 · direct 30-day' if _long else
-                         'Hybrid Demand Forecast (LSTM 1 + historical profiles)' if hours > 72 else
-                         'LSTM 1 · historical-pattern input' if scenario else 'LSTM 1 · recursive')
-        render_outlook(name, peak, capacity, risk, actual_method, warning_threshold=warning_threshold)
-        cards([('Total electricity expected to be used', f'{energy_kwh:,.1f} kWh'),
-               ('Predicted breach duration', f'{breach_hours:g} hours'),
-               ('Busiest predicted time', peak_time.strftime('%d %b %H:%M'))])
-        st.caption('Exposure is cumulative across 15-minute intervals. Forecasts are estimates, not measurements.')
+        cards([('Highest expected electricity demand', f'{peak:.2f} kW'), ('Maximum electricity available', f'{capacity:.1f} kW'), ('Maximum predicted capacity exceedance' if excess_kw > 0 else 'Minimum spare grid capacity', f'{excess_kw:.2f} kW' if excess_kw > 0 else f'{capacity-peak:.2f} kW'), ('Total electricity expected to be used', f'{energy_kwh:,.1f} kWh'), ('Predicted breach duration', f'{breach_hours:g} hours'), ('Busiest predicted time', peak_time.strftime('%d %b %H:%M'))])
+
+        st.caption('Exposure is cumulative across 15-minute prediction intervals, not necessarily continuous. Historical evaluation does not guarantee future accuracy.')
+        # Presentation only: retain the original model outputs and saved forecast.
+        from streamlit.components.v1 import html as _assessment_frame
+        _status = ('Capacity exceeded' if peak > capacity else 'Capacity limit reached' if breaches.any() else 'Capacity warning predicted' if warnings.any() else 'Within configured capacity')
+        _tone = '#991b1b' if breaches.any() else '#92400e' if warnings.any() else '#166534'
+        _bg = '#fee2e2' if breaches.any() else '#fef3c7' if warnings.any() else '#dcfce7'
+        _duration = lambda n: f'{int(n)//60} h {int(n)%60:02d} min'
+        _items = [('Predicted peak', f'{peak:.2f} kW'), ('Grid capacity', f'{capacity:.2f} kW'), ('Warning threshold (80%)', f'{capacity*.8:.2f} kW'), ('Capacity shortfall' if peak > capacity else 'Remaining headroom', f'{abs(capacity-peak):.2f} kW'), ('Warning exposure', _duration(warning_hours*60)), ('Capacity exposure', _duration(breach_hours*60))]
+        _tiles = ''.join(f'<div class="tile"><span>{label}</span><strong>{value}</strong></div>' for label,value in _items)
+        _action = ('Review staggered charging, managed charging and the configured grid limit.' if breaches.any() else 'Monitor busy periods and consider staggered charging.' if warnings.any() else 'Continue monitoring demand and available headroom.')
+        _detail = f'{100*breaches.mean():.1f}% of forecast intervals at or above capacity. Peak: {peak_time:%d %b %H:%M}.'
+        _assessment_frame(f"""<style>body{{margin:0;font:16px Arial,sans-serif;color:#fff}} .outer{{background:#102a4c;border-radius:18px;padding:22px}} h2{{margin:0 0 8px;color:#94e5dd;font-size:24px}} .status{{background:{_bg};color:{_tone};padding:14px;border-radius:10px;margin:14px 0;line-height:1.5}} .grid{{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}} .tile{{background:#214668;border-radius:12px;padding:15px}} .tile span{{color:#a3e4de;display:block;font-size:14px}} .tile strong{{display:block;color:white;font-size:25px;margin-top:8px}} p{{line-height:1.5;margin:12px 0 0}} small{{color:#d5e5f5}} @media(max-width:600px){{.grid{{grid-template-columns:repeat(2,minmax(0,1fr))}}}}</style><div class="outer"><h2>Forecast Capacity Assessment</h2><small>{html.escape(str(name))} · {hours} hours</small><div class="status"><b>{_status}</b><br>{_detail}</div><div class="grid">{_tiles}</div><p><b style="color:#94e5dd">Recommended action:</b> {_action}</p><p><small>Exposure is cumulative. Forecasts are estimates, not measured overloads.</small></p></div>""", height=460, scrolling=True)
 
         fig = go.Figure()
         fig.add_trace(go.Scatter(
             x=pred.index, y=pred.values,
             name='LSTM 2 forecast' if method.startswith('Dedicated') else ('LSTM + historical-profile forecast' if hours > 72 else 'LSTM forecast'),
-            mode='lines', line=dict(color='#087F8C', width=4),
-            fill='tozeroy', fillcolor='rgba(8,127,140,0.12)',
+            mode='lines', line=dict(color='#087F8C', width=3, shape='linear'),
             hovertemplate='%{x|%d %b %Y %H:%M}<br>Prediction: %{y:.2f} kW<extra></extra>'))
         fig.add_trace(go.Scatter(
             x=[pred.index[0], pred.index[-1]], y=[capacity, capacity],
             name='Grid capacity', mode='lines', line=dict(color='#B91C1C', width=2.5, dash='dash'),
             hoverinfo='skip'))
         fig.add_trace(go.Scatter(
-            x=[pred.index[0], pred.index[-1]], y=[warning_threshold, warning_threshold],
-            name='Configured warning threshold', mode='lines', line=dict(color='#92400E', width=2.5, dash='dot'),
+            x=[pred.index[0], pred.index[-1]], y=[capacity * 0.8, capacity * 0.8],
+            name='80% capacity warning', mode='lines', line=dict(color='#92400E', width=2.5, dash='dot'),
             hoverinfo='skip'))
+        # Highlight only actual predicted intervals above the configured limit.
+        fig.add_trace(go.Bar(x=pred.index, y=(pred-capacity).clip(lower=0),
+            base=capacity, width=15*60*1000, marker_color='rgba(220,38,38,0.16)',
+            name='Predicted excess', hoverinfo='skip'))
+        fig.add_trace(go.Scatter(x=[peak_time], y=[peak], mode='markers',
+            marker=dict(color='#B91C1C',size=10), name='Predicted peak',
+            hovertemplate='%{x|%d %b %H:%M}<br>Peak: %{y:.2f} kW<extra></extra>'))
         fig.update_layout(
-            title=dict(text='Future-date demand forecast' if scenario else 'Forecast from latest recorded demand',
+            title=dict(text='Future demand prediction' if scenario else 'LSTM forecast after last observed interval',
                        font=dict(size=20, color='#0B1F3A')),
             height=520, font=dict(color='#111827', size=16),
             paper_bgcolor='#FFFFFF', plot_bgcolor='#F8FAFC',
@@ -1526,11 +1626,21 @@ def render_fast_forecast(name):
             margin=dict(l=55, r=30, b=60, t=105),
         )
         st.plotly_chart(fig, use_container_width=True)
+        st.caption('Original 15-minute model predictions, joined by straight lines. No artificial demand spikes or smoothing added.')
+        with st.expander('Compare with recent observed demand'):
+            _recent = _regular(observations(name)).tail(96*7)
+            if len(_recent):
+                _observed_peak = float(_recent.max())
+                st.caption(f'Latest {len(_recent)} available readings: observed peak {_observed_peak:.2f} kW. Forecast peak {peak:.2f} kW. Different periods; this is a plausibility check, not an accuracy test.')
+                if peak > _observed_peak:
+                    st.warning('The predicted peak is higher than the recent observed peak. Review the input data, model and forecast horizon before relying on this estimate.')
+                _obs_fig = go.Figure(go.Scatter(x=_recent.index,y=_recent.values,mode='lines',line=dict(color='#475569',shape='linear'),name='Observed demand'))
+                _obs_fig.update_layout(height=320,template='plotly_white',yaxis_title='Demand (kW)',xaxis_title='Recorded date and time',margin=dict(l=50,r=20,t=20,b=50))
+                st.plotly_chart(_obs_fig,use_container_width=True)
         result_table = pd.DataFrame({
             'timestamp': pred.index, 'predicted_demand_kw': pred.values,
             'prediction_type': ['LSTM_2_direct' if method.startswith('Dedicated') else ('LSTM_1' if i < 72 * 4 else 'historical_profile') for i in range(len(pred))],
             'grid_capacity_kw': capacity,
-            'warning_threshold_kw': warning_threshold,
             'grid_headroom_kw': capacity - pred.values,
             'capacity_exceeded': pred.values >= capacity,
         })
