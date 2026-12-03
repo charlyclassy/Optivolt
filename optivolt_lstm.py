@@ -8086,7 +8086,7 @@ elif nav_selection == "⚙️ Model Performance":
                 _balanced_fig.add_trace(go.Indicator(mode="gauge+number", value=float(_value), number=dict(suffix="%", valueformat=".1f"), title=dict(text=_label), gauge=dict(axis=dict(range=[0,100]), bar=dict(color=_color), bgcolor="#E2E8F0"), domain=dict(x=[(_i%2)*.52, (_i%2)*.52+.46], y=[.60,.92] if _i<2 else [.05,.37])))
             _balanced_fig.update_layout(**_chart_layout, title="Balanced accuracy for capacity-breach detection")
             _balanced_fig.update_layout(height=760, margin=dict(t=100, b=65, l=45, r=45), title=dict(y=0.98, yanchor="top"))
-            st.plotly_chart(_balanced_fig, use_container_width=True)
+            _optivolt_plotly_chart(_balanced_fig, use_container_width=True)
             # Decision-focused commentary is available on demand, not shown by default.
             with st.expander("Interpret model performance plots · decision guidance", expanded=False):
                 def _metric_leader(field, higher=False, percent=False):
@@ -8125,8 +8125,13 @@ elif nav_selection == "⚙️ Model Performance":
             _training_fig = _archived_bars("Training duration", [("Training_Time_Seconds", "Training duration", "#2563EB")], "Seconds")
             _optivolt_plotly_chart(_training_fig, use_container_width=True)
             st.caption("Baseline requires no fitting; XGBoost is the fastest fitted model.")
+            _wins = dict(zip(_scorecard_models, np.asarray(_scorecard_z).sum(axis=0)))
             for _col, _name in zip(st.columns(4), _scorecard_models):
                 _col.metric(_name + " wins", int(_wins[_name]))
+            for _image, _caption in (("peak.png", "Latest held-out peak detail"), ("scatter.png", "Latest held-out actual versus LSTM predictions")):
+                st.image(str(_latest_dir / _image), use_container_width=True)
+                st.caption(_caption)
+
             # Supplementary archived figures use the same saved held-out rows as
             # the comparison table. No fitting or model evaluation runs on page load.
             st.markdown("#### Capacity-breach confusion matrices and additional historical LSTM plots")
@@ -8152,7 +8157,7 @@ elif nav_selection == "⚙️ Model Performance":
                             for _row, _counts, _denom in ((0, (_tn, _fp), _neg_total), (1, (_fn, _tp), _pos_total)):
                                 for _col_idx, _count in enumerate(_counts):
                                     _pct = 100*_count/_denom
-                                    _fig.add_annotation(x=["Predicted no breach", "Predicted breach"][_col_idx], y=["Actual no breach", "Actual breach"][_row], text=f"<b>{_count:,}</b><br>{_pct:.1f}%", showarrow=False, font=dict(size=19, color="white" if _row==_col_idx else "#14233a"))
+                                    _fig.add_annotation(x=_col_idx, y=_row, text=f"<b>{_count:,}</b><br>{_pct:.1f}%", showarrow=False, font=dict(size=19, color="white" if _row==_col_idx else "#14233a"))
                             _fig.update_layout(
                                 title=None,
                                 height=460, margin=dict(l=30, r=35, t=65, b=35),
@@ -8235,11 +8240,6 @@ elif nav_selection == "⚙️ Model Performance":
                     st.info("The archived held-out predictions CSV is missing required columns.")
             else:
                 st.warning("Latest held-out predictions are required for these diagnostics.")
-
-            for _image, _caption in (("peak.png", "Latest held-out peak detail"), ("scatter.png", "Latest held-out actual versus LSTM predictions")):
-                st.image(str(_latest_dir / _image), use_container_width=True)
-                st.caption(_caption)
-
 
         except Exception as _comparison_error:
             st.caption(f"Final comparison CSV could not be displayed: {_comparison_error}")
